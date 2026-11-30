@@ -42,9 +42,10 @@ class User(UserMixin, db.Model):
 
     @property
     def joined_invite(self):
-        """The invite this account was created from (Invites.accepted_user_id), or None for an
-        account that never had one: the bootstrap admin, seeded and CLI-created accounts."""
-        invites = self.accepted_invites
+        """The invite this account was created from (an ACCEPTED invite whose accepted_user_id
+        is this account), or None for an account that never had one: the bootstrap admin, seeded
+        and CLI-created accounts. Same test as the invite list's "Account:" line."""
+        invites = [invite for invite in self.accepted_invites if invite.status == "accepted"]
         return max(invites, key = lambda invite: invite.id) if invites else None
 
     @property
@@ -105,7 +106,8 @@ class Invites(db.Model):
     # person changes their own username or email -- the invite list shows who the account is now
     # (invite_row.jinja), the user list how each account came to exist (user_row.jinja). Both
     # lists read the inviter and the account through these keys, so their current names show.
-    accepted_user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete = "SET NULL"), nullable = True)
+    accepted_user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete = "SET NULL"), nullable = True,
+                                 index = True)   # the user list reads each account's invite through it
     accepted_username = db.Column(db.String(255), nullable = True)
     accepted_at = db.Column(db.DateTime, nullable = True)
 

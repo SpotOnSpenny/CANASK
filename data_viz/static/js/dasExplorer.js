@@ -53,6 +53,10 @@ function writePageQuery(rootId, pagePath, buildQuery, tries) {
     if (!document.getElementById(rootId)) return;
     if (window.location.pathname !== pagePath) {
         if ((tries || 0) < 16) setTimeout(() => writePageQuery(rootId, pagePath, buildQuery, (tries || 0) + 1), 250);
+        // ~4 seconds on, the page is on screen but the address never became its own. Nothing is
+        // written (it would land on another page's address); say so, since the address is now
+        // out of step with the page and "Save as my starting view" will refuse.
+        else console.warn(`The address never changed to ${pagePath}; this page's settings were not written to it.`);
         return;
     }
     const query = buildQuery();
@@ -61,7 +65,13 @@ function writePageQuery(rootId, pagePath, buildQuery, tries) {
 }
 
 // The page's "Save as my starting view" button: store whatever the address carries right now.
-async function saveStartingView(page) {
+// `pagePath` is the page's own path: while the address still shows another page (see above), its
+// query string belongs to that page and must not be saved as this one's view.
+async function saveStartingView(page, pagePath) {
+    if (pagePath && window.location.pathname !== pagePath) {
+        showFlash("This page hasn't finished opening. Try again in a moment.", "warning");
+        return;
+    }
     const query = window.location.search.replace(/^\?/, "");
     if (!query) {
         showFlash(page === "confluence" ? "Build an overlay first, then save it as your starting view."
@@ -77,11 +87,19 @@ async function saveStartingView(page) {
             body: body,
             signal: AbortSignal.timeout(10000),
         });
+        // A session that was signed out elsewhere answers with a redirect to the sign-in page,
+        // which fetch follows to a 200: not a save.
+        if (response.redirected) {
+            showFlash("You've been signed out, so that wasn't saved. Sign in again and retry.", "danger");
+            return;
+        }
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
             showFlash(data.error || "Could not save that. Please try again.", "danger");
             return;
         }
+        // Only the server's own acknowledgement counts as saved, never just "it answered 200".
+        if (data.saved !== true) throw new Error("no acknowledgement in the response");
         showFlash("Saved. This page will open on this view from now on. You can clear it under My account.", "success");
     } catch (error) {
         console.error("Could not save the starting view:", error);
@@ -96,17 +114,26 @@ function initDasExplorer(cfg) {
     if (dasState && dasState.table) {
         try { dasState.table.destroy(); } catch (e) { /* already-removed DOM */ }
     }
-    // Deep link / saved starting view: ?ds=&f_<field>=&sort=<field>.<dir>&rows=&cols=&measure=&chart=
-    // (written back by dasSyncUrl). Anything that no longer resolves is simply ignored.
-    const params = pageStartingParams("das-explorer-page", DAS_PAGE_PATH);
+    // Deep link / saved starting view:
+    // ?ds=&f_<field>=&sort=<field>.<dir>&rows=&cols=&measure=&chart=&period= (written back by
+    // dasSyncUrl). Anything that no longer resolves is left out, and dasNoteDroppedSettings says so.
+    let params = pageStartingParams("das-explorer-page", DAS_PAGE_PATH);
     const wanted = params.get("ds");
+    const unknownDataset = wanted != null && !cfg.datasets[wanted];
+    // A link to a dataset that isn't here says nothing usable about this one: its filters, sort
+    // and chart were for other columns (and a field name can exist in both), so none of it is
+    // applied to the dataset shown instead.
+    if (unknownDataset) params = new URLSearchParams();
     // `view` is the chart last built (what the address records); `pivot` its data. `wantedPeriod`
     // is a linked map-slider position, claimed by the first chart built.
-    dasState = { cfg: cfg, dataset: cfg.datasets[wanted] ? wanted : Object.keys(cfg.datasets)[0],
-                 table: null, pivot: null, view: null, wantedPeriod: params.get("period") }; 
+    dasState = { cfg: cfg, dataset: unknownDataset || wanted == null ? Object.keys(cfg.datasets)[0] : wanted,
+                 table: null, pivot: null, view: null, wantedPeriod: params.get("period") };
     dasBuildDatasetToggle();
     dasBuildPivotControls();
     const buildChart = dasRestorePivotControls(params);
+    dasSetLinkNote(unknownDataset
+        ? `The linked dataset isn't available, so ${dasDatasetCfg().label} is shown without the link's filters.`
+        : dasDroppedSettingsNote(params, buildChart));
     dasBuildTable(params);
     if (buildChart) {
         // The chart respects the table's header filters, so wait until the table has them.
@@ -116,6 +143,37 @@ function initDasExplorer(cfg) {
             dasApplyPivot();
         });
     }
+}
+
+// What a link (or a saved starting view) asked for that this dataset can't give, as one sentence
+// for the note above the table ("" when everything resolved). Without it a view that opens
+// unfiltered because a column was renamed looks exactly like a result. Confluence does the same
+// in its own link note.
+function dasDroppedSettingsNote(params, chartBuilt) {
+    const ds = dasDatasetCfg();
+    const fields = ds.columns.map(col => col.field);
+    const dropped = [];
+    const seen = new Set();
+    for (const key of params.keys()) {
+        if (!key.startsWith("f_") || seen.has(key)) continue;
+        seen.add(key);
+        if (!fields.includes(key.slice(2))) dropped.push(`the filter on "${key.slice(2)}"`);
+    }
+    params.getAll("sort").forEach(entry => {
+        const cut = entry.lastIndexOf(".");
+        const dir = entry.slice(cut + 1);
+        if (cut <= 0 || !fields.includes(entry.slice(0, cut)) || (dir !== "asc" && dir !== "desc")) dropped.push(`the sort "${entry}"`);
+    });
+    if (params.get("chart") && !chartBuilt) dropped.push("the chart");
+    if (!dropped.length) return "";
+    return `Some settings in this link don't exist for ${ds.label} any more and were left out: ${dropped.join(", ")}.`;
+}
+
+function dasSetLinkNote(text) {
+    const note = document.getElementById("das-link-note");
+    if (!note) return;
+    note.textContent = text || "";
+    note.classList.toggle("d-none", !text);
 }
 
 // Point the chart builder's selects at a linked chart. Returns true when the link asks for a
@@ -194,6 +252,7 @@ function dasBuildDatasetToggle() {
         input.autocomplete = "off";
         input.checked = key === dasState.dataset;
         input.onchange = function () {
+            dasSetLinkNote("");   // the note was about the link's dataset
             dasState.dataset = key;
             dasState.pivot = null;
             dasState.view = null;

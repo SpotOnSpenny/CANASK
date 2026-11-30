@@ -22,16 +22,17 @@
                 <label class="form-label fw-semibold mb-1" for="landing_{{ scope.province }}">{{ scope.label }}</label>
                 <select class="form-select form-select-sm" id="landing_{{ scope.province }}"
                         name="{{ field_prefix }}{{ scope.province }}">
-                    <option value=""{% if not scope.current %} selected{% endif %}>Site default</option>
+                    <option value=""{% if scope.current_id is none %} selected{% endif %}>Site default</option>
                     {% if scope.stale %}
                     {# Kept selected so saving the form unchanged does not silently drop it. Not
-                       named: whoever opens this may no longer be allowed to see that visual. #}
-                    <option value="{{ scope.current.id }}" selected>Earlier pick (no longer available)</option>
+                       named, and it can't be: for a stale pick this template is only given the
+                       id (whoever opens this may no longer be allowed to see that visual). #}
+                    <option value="{{ scope.current_id }}" selected>Earlier pick (no longer available)</option>
                     {% endif %}
                     {% for source_name, visuals in scope.by_source %}
                     <optgroup label="{{ source_name }}">
                         {% for v in visuals %}
-                        <option value="{{ v.id }}"{% if scope.current and scope.current.id == v.id %} selected{% endif %}>{{ v | visual_label }}{% if v.id in scope.owners_only %} (Data Owners only){% endif %}</option>
+                        <option value="{{ v.id }}"{% if scope.current_id == v.id %} selected{% endif %}>{{ v | visual_label }}{% if v.id in scope.owners_only %} (Data Owners only){% endif %}</option>
                         {% endfor %}
                     </optgroup>
                     {% endfor %}

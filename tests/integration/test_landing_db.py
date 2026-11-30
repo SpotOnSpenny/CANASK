@@ -1,6 +1,7 @@
 """What a province page opens on: the viewer's own starting chart if they set one (any chart
-they can see), else a group's pick for its own members, then the site-wide default. Structural visuals (metric=None) always
-count as having data, so these tests are about the resolution order only."""
+they can see), else a group's pick for its own members, then the site-wide default. Structural
+visuals (metric=None) always count as having data, so these tests are about the resolution order
+only."""
 import pytest
 
 from data_viz.auth.auth_helpers import (
@@ -16,16 +17,20 @@ from data_viz.auth.auth_helpers import (
 from data_viz.database.models import GroupLandingVisuals, UserActivity, UserLandingChoices
 from data_viz.visual_query import build_province_menu
 
+pytestmark = pytest.mark.usefixtures("invented_provinces_are_pages")
+
 from tests.factories import (
     add_membership,
     choose_landing,
     grant_data_source,
     grant_visual,
     make_data_source,
+    make_datapoint,
     make_group,
     make_restricted_source,
     make_user,
     make_visual,
+    make_visual_query,
     set_landing,
     unique,
 )
@@ -274,7 +279,8 @@ class TestSiteDefaultStillApplies:
 
 
 class TestLandingCandidates:
-    """What a group may pick: level-1 visuals every one of its members can see."""
+    """What a group may pick: level-1 visuals that are Public, shared with the group, or on a
+    source the group holds (the last may be visible to its Data Owners only)."""
 
     def test_public_visuals_are_offered(self, db_session):
         province, _ = _province("one", "two")
@@ -372,8 +378,24 @@ class TestLandingScopes:
         group = make_group()
         set_landing(group, gone)
         scope = self._scope(group, province)
-        assert scope["current"].name == "gone"
         assert scope["stale"] is True
+        assert scope["current_id"] == gone.id
+
+    def test_a_stale_pick_is_handed_over_as_an_id_only(self, db_session):
+        """Whoever opens the modal may no longer be allowed to see that visual, so the row
+        carries nothing a template could name it with."""
+        province, v = _province("one", "two")
+        gone = make_visual(province=province, name="gone", visibility="group", level="1")
+        group = make_group()
+        set_landing(group, gone)
+        assert self._scope(group, province)["current"] is None
+
+    def test_scope_without_a_page_is_not_offered(self, db_session):
+        """"canada-das" only backs the DAS Explorer's access check: it has no chart page."""
+        for name in ("gate_a", "gate_b"):
+            make_visual(province="canada-das", name=unique(name), visibility="public", level="1")
+        assert self._scope(make_group(), "canada-das") is None
+        assert landing_candidates(make_group().id, "canada-das") == []
 
     def test_picks_only_the_groups_data_owners_see_are_flagged(self, db_session):
         """Public and shared visuals reach every member; the group's own Private (or not yet
@@ -472,6 +494,29 @@ class TestSetGroupLanding:
             set_group_landing(make_group().id, {province: elsewhere["three"].id},
                               changed_by=make_user().id)
 
+    def test_scope_without_a_page_is_refused(self, db_session):
+        gate = make_visual(province="canada-das", name=unique("gate"), visibility="public", level="1")
+        make_visual(province="canada-das", name=unique("gate"), visibility="public", level="1")
+        group = make_group()
+        with pytest.raises(ValueError):
+            set_group_landing(group.id, {"canada-das": gate.id}, changed_by=make_user().id)
+        assert GroupLandingVisuals.query.filter_by(group_id=group.id).count() == 0
+
+    def test_an_unchanged_stale_pick_does_not_block_other_changes(self, db_session):
+        """The modal re-submits a stale pick as the selected option on purpose (so saving does
+        not silently drop it). Validating it again would refuse every save of that modal."""
+        stale_province, _ = _province("one", "two")
+        gone = make_visual(province=stale_province, name="gone", visibility="group", level="1")
+        other_province, w = _province("three", "four")
+        group = make_group()
+        set_landing(group, gone)
+        changes = set_group_landing(group.id, {stale_province: gone.id, other_province: w["four"].id},
+                                    changed_by=make_user().id)
+        rows = {row.province: row.visual_id
+                for row in GroupLandingVisuals.query.filter_by(group_id=group.id).all()}
+        assert rows == {stale_province: gone.id, other_province: w["four"].id}
+        assert len(changes) == 1 and "Four" in changes[0]
+
     def test_no_change_logs_nothing(self, db_session):
         province, v = _province("one", "two")
         group = make_group()
@@ -540,6 +585,34 @@ class TestSetUserLandingChoice:
         with pytest.raises(ValueError):
             set_user_landing_choice(make_user(), province, "banana")
 
+    def test_scope_without_a_page_is_refused(self, db_session):
+        gate = make_visual(province="canada-das", name=unique("gate"), visibility="public", level="1")
+        user = make_user()
+        with pytest.raises(ValueError):
+            set_user_landing_choice(user, "canada-das", gate.id)
+        assert UserLandingChoices.query.filter_by(user_id=user.id).count() == 0
+
+    def test_clearing_a_scope_that_is_not_a_page_is_refused_too(self, db_session):
+        """It used to answer "saved" for any text at all in the scope."""
+        with pytest.raises(ValueError):
+            set_user_landing_choice(make_user(), "no-such-page", None)
+
+    def test_clearing_removes_a_choice_they_can_no_longer_see(self, db_session):
+        province, v = _province("site", "other", default="site")
+        hidden = make_visual(province=province, name="hidden", visibility="private", level="1")
+        user = make_user()
+        choose_landing(user, hidden)
+        assert set_user_landing_choice(user, province, None) == "site"
+        assert UserLandingChoices.query.filter_by(user_id=user.id).count() == 0
+
+    def test_choosing_the_same_chart_again_logs_nothing_more(self, db_session):
+        province, v = _province("site", "mine", default="site")
+        user = make_user()
+        set_user_landing_choice(user, province, v["mine"].id)
+        set_user_landing_choice(user, province, v["mine"].id)
+        assert UserActivity.query.filter_by(activity_type="landing_choice_updated",
+                                            user_id=user.id).count() == 1
+
     def test_a_change_is_logged(self, db_session):
         province, v = _province("site", "mine", default="site")
         user = make_user()
@@ -579,8 +652,9 @@ class TestSiteDefaultGuard:
 
 class TestDetachingASourceClearsItsPicks:
     """A group that loses a data source loses its visual grants for it (set_group_data_sources);
-    a starting chart resting on one of those grants goes with them, so re-attaching the source
-    later cannot quietly bring an old pick back to life."""
+    its starting charts on that source's non-Public visuals go with them -- whether the pick
+    rested on a grant or on the group holding the source -- so re-attaching the source later
+    cannot quietly bring an old pick back to life."""
 
     def _holding_group(self):
         province = unique("prov")
@@ -680,10 +754,65 @@ class TestUserStartingCharts:
                                          level="1"))
         assert self._row(user, province)["chosen_id"] is None
 
+    def test_choice_they_can_no_longer_see_is_flagged(self, db_session):
+        """The page is on its default meanwhile, and the stored choice would come back if the
+        chart did: the section says so (without naming it) and offers to forget it."""
+        province, v = _province("site", "mine", default="site")
+        user = make_user()
+        choose_landing(user, make_visual(province=province, name="gone", visibility="private",
+                                         level="1"))
+        assert self._row(user, province)["stale"] is True
+
+    def test_a_live_choice_or_none_is_not_flagged(self, db_session):
+        province, v = _province("site", "mine", default="site")
+        chooser, plain = make_user(), make_user()
+        choose_landing(chooser, v["mine"])
+        assert self._row(chooser, province)["stale"] is False
+        assert self._row(plain, province)["stale"] is False
+
     def test_page_with_nothing_they_can_see_is_left_out(self, db_session):
         province = unique("prov")
         make_visual(province=province, name="hidden", visibility="private", level="1")
         assert self._row(make_user(), province) is None
+
+    def test_cost_does_not_grow_with_the_number_of_pages_or_charts(self, db_session):
+        """The section lists every page a user can open and is re-rendered on every change: it
+        was two queries per chart plus several per page (about 330 for a site admin)."""
+        from sqlalchemy import event
+        from data_viz.database import db
+
+        def build(pages, charts):
+            provinces = []
+            for _ in range(pages):
+                province = unique("prov")
+                source = make_data_source()
+                for index in range(charts):
+                    visual = make_visual(province=province, name=f"chart{index}", visibility="public",
+                                         level="1", metric="deaths", geo_type="province",
+                                         data_source=source)
+                    make_visual_query(visual, filter_value=province)
+                make_datapoint(source, geo=province, data_metric="deaths")
+                provinces.append(province)
+            return provinces
+
+        def queries_for(user, provinces):
+            statements = []
+            connection = db.session.connection()
+            listener = lambda conn, cursor, statement, *rest: statements.append(statement)
+            event.listen(connection, "before_cursor_execute", listener)
+            try:
+                rows = user_starting_charts(user, provinces)
+            finally:
+                event.remove(connection, "before_cursor_execute", listener)
+            return len(statements), rows
+
+        user = make_user(group=make_group())
+        small_cost, small = queries_for(user, build(pages=1, charts=2))
+        large_cost, large = queries_for(user, build(pages=6, charts=5))
+        assert [len(row["charts"]) for row in small] == [2]
+        assert [len(row["charts"]) for row in large] == [5] * 6
+        assert large_cost == small_cost
+        assert large_cost <= 12
 
     def test_label_is_the_readable_page_name(self, db_session):
         province, _ = _province("one")

@@ -9,20 +9,28 @@
 
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-# page key -> label, path, and the settings its deep link may carry: exact `keys`, plus any key
-# starting with one of `prefixes` (the DAS Explorer's per-column filters are f_<field>).
+# page key -> label, path, the settings its deep link may carry -- exact `keys`, plus any key
+# starting with one of `prefixes` (the DAS Explorer's per-column filters are f_<field>) -- and who
+# may open the page, read by auth_helpers.can_open_view_page: `gate_scope` is a Visuals scope the
+# user must be able to see something in, `needs_province` whether they also need at least one
+# province page. Every entry must state both: a new page does not inherit another page's rule.
+# (`keys` repeat the parameter names the two page scripts read and write; keep them in step.)
 PAGES = {
     "confluence": {
         "label": "Confluence",
         "path": "/v1/national/confluence",
         "keys": ("province", "visual", "measure", "grain", "groups", "level", "basis", "expr", "period"),
         "prefixes": (),
+        "gate_scope": "canada-das",
+        "needs_province": True,
     },
     "das-explorer": {
         "label": "DAS Explorer",
         "path": "/v1/national/das-explorer",
         "keys": ("ds", "sort", "rows", "cols", "measure", "chart", "period"),
         "prefixes": ("f_",),
+        "gate_scope": "canada-das",
+        "needs_province": False,
     },
 }
 
@@ -34,18 +42,23 @@ def clean_view_query(page, raw):
     """Reduce `raw` -- a query string ("a=b&c=d", with or without the leading "?") or a link to
     the page (absolute, scheme-less or site-relative) -- to `page`'s recognised settings, as a
     canonical query string. Order and repeated keys are kept (a multi-value filter repeats its
-    key). Raises ValueError with a message fit to show the user when the page is unknown, the
-    link is for a different page, nothing recognised is left, or it is too long.
+    key); a link's "#fragment" is dropped. Raises ValueError with a message fit to show the user
+    when the page is unknown, `raw` is empty, the link is for a different page, nothing
+    recognised is left, a kept setting contains control characters, or it is too long.
 
-    Only ever stored and handed back to the page's own script as settings: nothing here is used
-    as a redirect target, so the link's host is irrelevant and is discarded with everything else
-    that is not a recognised setting."""
+    The result is stored, handed back to the page's own script as settings, appended to the
+    page's own fixed path for the "Open it" link on the account page, and quoted in the activity
+    row. It is never a redirect target, so the link's host is irrelevant and is discarded with
+    everything else that is not a recognised setting."""
     spec = PAGES.get(page)
     if spec is None:
         raise ValueError("That page doesn't have a starting view.")
     raw = (raw or "").strip()
     if not raw:
         raise ValueError("There is nothing to save yet.")
+    # A pasted link may end in "#section". It is not part of the query: left on, it would be
+    # stored inside the last setting's value ("ds=id_all%23top").
+    raw = raw.split("#", 1)[0]
 
     head, question, tail = raw.partition("?")
     if question and head:

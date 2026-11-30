@@ -33,9 +33,10 @@ function showFlash(text, category) {
 }
 
 // htmx 1.9 does not swap 4xx/5xx responses, so a failed hx-* request is a silent no-op unless the
-// page handles it. Pages whose actions answer API-style status codes (the Feedback inbox: a card
-// another admin already deleted -> 404, a failed commit -> 500) opt in with data-hx-flash-errors on
-// an ancestor; everything else keeps its own existing error handling.
+// page handles it. Pages whose actions can answer an error status opt in with data-hx-flash-errors
+// on an ancestor: the Feedback inbox (a card another admin already deleted -> 404, a failed commit
+// -> 500) and My account / confirm-email (rate-limited forms -> 429). Everything else keeps its
+// own existing error handling.
 document.body.addEventListener("htmx:responseError", (event) => {
   let elt = event.detail.elt;
   if (!elt || !elt.closest("[data-hx-flash-errors]")) return;
@@ -45,6 +46,8 @@ document.body.addEventListener("htmx:responseError", (event) => {
     text = "That item no longer exists. Reload the page to refresh the list.";
   } else if (status === 403) {
     text = "You don't have permission to do that.";
+  } else if (status === 429) {
+    text = "Too many attempts. Please wait a few minutes and try again.";
   } else {
     text = `That action failed (${status || "network error"}). Please try again.`;
   }

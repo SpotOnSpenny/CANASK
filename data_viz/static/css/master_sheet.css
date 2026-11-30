@@ -379,10 +379,6 @@ a { text-decoration: none; }
 .nav-tabs.card-header-tabs .nav-link { white-space: nowrap; }
 .card hr { border-color: var(--c-border); opacity: 1; }
 
-/* Dashboard fold rows. Definite (viewport-relative) heights give the chart a
-   tall area AND let percentage-height children (.col.h-100 → #viz-card) resolve,
-   while the parent container is allowed to grow (rule below) so the table and
-   "About these data" rows sit below the fold and stay inside the scroll region. */
 /* The show / hide button main.js adds beside every password field (enhancePasswordFields): it
    takes the field's own border so the pair reads as one control, in both themes. */
 .password-toggle-group .password-toggle,
@@ -398,6 +394,11 @@ a { text-decoration: none; }
 .landing-notice-text { flex: 1 1 100%; }
 .landing-notice-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .landing-notice-close { margin-left: auto; }
+
+/* Dashboard fold rows. Definite (viewport-relative) heights give the chart a
+   tall area AND let percentage-height children (.col.h-100 → #viz-card) resolve,
+   while the parent container is allowed to grow (rule below) so the table and
+   "About these data" rows sit below the fold and stay inside the scroll region. */
 .menu-row { height: 15vh; min-height: 124px; }
 .data-row { height: 80vh; min-height: 440px; }
 

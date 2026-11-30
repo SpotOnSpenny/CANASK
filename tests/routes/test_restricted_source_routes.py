@@ -823,7 +823,7 @@ class TestOtherPathsStayClosed:
         """The site-wide landing default is one per province ACROSS sources, so setting an open
         "canada" visual as the default would clear the flag on the restricted visual. An admin
         outside the agreement can neither see nor manage that visual, so the change is refused
-        and the page keeps opening on it. (This used to be pinned the other way round.)"""
+        and the page keeps opening on it."""
         agreement.visual.is_default = True
         db.session.flush()
         other = make_data_source()

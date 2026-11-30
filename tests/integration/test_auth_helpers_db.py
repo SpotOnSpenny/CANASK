@@ -47,8 +47,32 @@ class TestCreateUser:
         inviter = make_user(site_admin=True)
         invite = make_invite(sent_by=inviter)
         name = unique("invited")
-        create_user(invite.email, name, "Sufficiently-strong-pw1!", invited_by=inviter.id)
+        user = create_user(invite.email, name, "Sufficiently-strong-pw1!", invited_by=inviter.id,
+                           invite=invite)
         assert invite.status == "accepted"
+        assert invite.accepted_user_id == user.id and invite.accepted_username == name
+
+    def test_only_the_invite_handed_over_is_accepted(self, db_session):
+        """Nothing makes pending invites unique per address: the one whose link was presented
+        is the one that is accepted, not whichever the address matches first."""
+        from tests.factories import make_invite
+        inviter = make_user(site_admin=True)
+        email = f"{unique('twice')}@example.org"
+        older = make_invite(email=email, sent_by=inviter)
+        presented = make_invite(email=email, sent_by=inviter)
+        user = create_user(email, unique("invited"), "Sufficiently-strong-pw1!",
+                           invited_by=inviter.id, invite=presented)
+        assert presented.status == "accepted" and presented.accepted_user_id == user.id
+        assert older.status == "pending" and older.accepted_user_id is None
+
+    def test_an_account_created_without_an_invite_consumes_none(self, db_session):
+        """The seed path passes invited_by but no invite: a pending invite that happens to be
+        for a seeded address is left alone."""
+        from tests.factories import make_invite
+        inviter = make_user(site_admin=True)
+        invite = make_invite(sent_by=inviter)
+        create_user(invite.email, unique("seeded"), "Sufficiently-strong-pw1!", invited_by=inviter.id)
+        assert invite.status == "pending" and invite.accepted_user_id is None
 
     def test_username_unique_ignoring_case(self, db_session):
         # The DB index is the backstop for the route's pre-check (e.g. two concurrent accepts).

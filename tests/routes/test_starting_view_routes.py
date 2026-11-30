@@ -88,7 +88,6 @@ class TestPasteOnTheAccountPage:
         body = client.get("/v1/account/starting-charts", headers=HX).get_data(as_text=True)
         assert 'hx-post="/v1/starting-view/confluence"' in body
         assert 'hx-post="/v1/starting-view/das-explorer"' in body
-        assert "Confluence" in body and "DAS Explorer" in body
 
     def test_tab_leaves_out_pages_you_cannot_open(self, client, db_session, login_as):
         das_gate(visibility="private")
@@ -123,7 +122,15 @@ class TestPasteOnTheAccountPage:
                            data={"link": "https://canask.example/v1/national/das-explorer?ds=quant"}
                            ).get_data(as_text=True)
         assert _saved(user, "confluence") is None
-        assert "Confluence" in body and 'id="starting-charts-section"' in body
+        assert "That link isn&#39;t for the Confluence page." in body
+        assert 'id="starting-charts-section"' in body
+
+    def test_a_links_fragment_is_not_saved(self, client, db_session, login_as):
+        das_gate()
+        user = login_as(make_user())
+        client.post("/v1/starting-view/das-explorer", headers=HX,
+                    data={"link": "https://canask.example/v1/national/das-explorer?ds=id_all#top"})
+        assert _saved(user, "das-explorer") == "ds=id_all"
 
     def test_clearing_removes_it(self, client, db_session, login_as):
         seed_confluence()

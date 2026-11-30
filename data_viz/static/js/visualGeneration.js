@@ -137,8 +137,7 @@ let activeMeasure = null;
 // which is deliberately NOT recorded: a link without it keeps opening on the newest data. Rides
 // the URL as ?period=<key> for that visual's map view only. A key that isn't on the slider
 // (another grain: "2025" vs "2025-Q2" vs "2025-04") is dropped by the renderer. Reset per page
-// by fetchRegionData. (createVisualPie has a year slider too, but no visual is a pie today, so
-// it is not wired up.)
+// by fetchRegionData. Heatmaps only.
 let activePeriods = {};
 const GRAIN_ORDER = ["year", "quarter", "month"];
 const GRAIN_LABELS = { year: "Year", quarter: "Quarter", month: "Month" };
@@ -544,7 +543,14 @@ async function chooseLanding(option) {
       signal: AbortSignal.timeout(10000),
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data["default"]) throw new Error(data.error || `status ${response.status}`);
+    // The server said no, in its own words (the chart is no longer theirs to pick, or the save
+    // failed): nothing was stored, so say that. "Couldn't confirm" below is for the cases where
+    // we don't know -- a timeout, a dropped connection, an answer that isn't the server's JSON.
+    if (!response.ok && data.error) {
+      showFlash(data.error, "danger");
+      return;
+    }
+    if (!response.ok || !data["default"]) throw new Error(`status ${response.status}`);
     saved = data["default"];
   } catch (error) {
     console.error("Could not save the starting chart:", error);

@@ -86,6 +86,13 @@ def visual_label(visual):
         return visual.menu_name
     return (visual.name or "").replace("_", " ").capitalize()
 
+@app.template_global("invite_history")
+def invite_history(user, managed_group_ids):
+    """How an account came to exist, as the signed-in user may see it (user_row.jinja). A global
+    because every route that re-renders a user row needs it: see auth_helpers.invite_history."""
+    from data_viz.auth.auth_helpers import invite_history as build   # lazy: auth imports this package
+    return build(user, managed_group_ids)
+
 @app.after_request
 def add_cache_control_headers(response):
     # Security headers (apply to every response, static included). Defense-in-depth on top of Jinja

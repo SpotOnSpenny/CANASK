@@ -35,6 +35,10 @@ The `init` service (part of `prod-up`) automatically runs `db upgrade`, `init-db
 `define-visuals`, so schema migrations and manifest changes in `app_config/visuals/*.json` are picked
 up on every `prod-up` — no separate step needed.
 
+`init-db` only bootstraps: once any site admin exists it does nothing, whatever `BOOTSTRAP_ADMIN_*`
+still says in `.env.prod`. So the bootstrap admin can change their email or username on the My
+account page without affecting the next `prod-up`.
+
 If something regresses, see `DEPLOY_LIGHTSAIL.md` §11 (Rollback / recovery).
 
 ## B — Data-only update

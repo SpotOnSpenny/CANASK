@@ -7,6 +7,7 @@ import secrets
 from bcrypt import hashpw, gensalt
 from celery.result import AsyncResult
 import click
+from sqlalchemy import func
 
 # Internal Iimports
 from data_viz.database import db
@@ -20,23 +21,32 @@ def create_admin_user():
     admin_username = os.environ.get("BOOTSTRAP_ADMIN_USERNAME")
     admin_password = os.environ.get("BOOTSTRAP_ADMIN_PASSWORD")
 
+    # This is a BOOTSTRAP: it creates the first site admin and then never acts again. In prod it
+    # runs in the one-shot `init` service on every prod-up, and the bootstrap admin can change their
+    # own email and username on the account page -- so "is there an account with the env file's
+    # email?" stops being a safe test the day they do: a kept username would fail the insert on the
+    # unique index (init exits non-zero, the site does not start), a changed one would mint a SECOND
+    # site admin with the env-file password, past the site-admin-key gate. Any site admin existing
+    # means the bootstrap is done, whatever the env file still says.
+    if User.query.filter_by(site_admin=True).first():
+        print("A site admin already exists; nothing to bootstrap.")
+        return
+
     # Guard BEFORE hashing -- a missing password would otherwise crash on .encode() with AttributeError.
-    # In prod this runs in the one-shot `init` service that web/worker/beat gate on, so a fresh stack
-    # with unset bootstrap creds must fail visibly (exit non-zero), not boot "successfully" with no
-    # admin. But once a site admin exists the creds are allowed to be blank -- LAUNCH_TODO.md tells the
-    # operator to blank BOOTSTRAP_ADMIN_PASSWORD after first launch, and init-db reruns on every prod-up.
+    # On a fresh stack with unset bootstrap creds this must fail visibly (exit non-zero: web/worker/beat
+    # gate on `init`), not boot "successfully" with no admin. Once a site admin exists the creds may be
+    # blank -- LAUNCH_TODO.md tells the operator to blank BOOTSTRAP_ADMIN_PASSWORD after first launch.
     if not admin_email or not admin_username or not admin_password:
-        if User.query.filter_by(site_admin=True).first():
-            print("Bootstrap admin credentials are unset, but a site admin already exists; nothing to do.")
-            return
         print("Admin user credentials are not fully set in the environment variables.")
         raise SystemExit(1)
 
     admin_password = hashpw(admin_password.encode("utf-8"), gensalt()).decode("utf-8")
 
-    existing_admin = User.query.filter_by(email=admin_email).first()
+    # No site admin, but the address is already an account (e.g. the bootstrap admin was demoted or
+    # deactivated): don't create a duplicate, and don't promote it silently either.
+    existing_admin = User.query.filter(func.lower(User.email) == admin_email.lower()).first()
     if existing_admin:
-        print(f"Admin user with email {admin_email} already exists.")
+        print(f"An account with email {admin_email} already exists but is not a site admin; nothing created.")
         return
 
     new_admin = User(
@@ -227,27 +237,32 @@ def register_cli(app):
         build_gazetteer(file=file)
         print("Gazetteer build complete -- commit the refreshed das_city_coords.json.")
 
-    @app.cli.command("clear-invites", short_help="Delete revoked invites (and their group rows) from the database, or every invite for a given email.")
-    @click.option("--email", default=None, help="Delete ALL invites for this email regardless of status (default: all revoked invites).")
+    @app.cli.command("clear-invites", short_help="Delete revoked invites (and their group rows) from the database, or every unaccepted invite for a given email.")
+    @click.option("--email", default=None, help="Delete the invites for this email whatever their status, except one an account was created from (default: all revoked invites).")
     def clear_invites(email):
         # Default mode deletes only revoked invites: they're already hidden from the UI and their
         # Celery expiry tasks were revoked when they were marked revoked, so a hard delete is safe.
         # With --email, every invite for that address goes regardless of status, so any still-scheduled
         # expiry task must be revoked first or it fires later against a missing row. InviteGroups rows
         # go first either way (plain FK, no cascade).
+        # Never an invite an account was created from (accepted_user_id): it is the record of who
+        # invited that account, when, and into what, which the user list reads. It goes only if the
+        # account itself is deleted (the FK then clears the link).
+        query = Invites.query.filter_by(email=email) if email else Invites.query.filter_by(status="revoked")
+        kept = query.filter(Invites.accepted_user_id.isnot(None)).count()
+        invites = query.filter(Invites.accepted_user_id.is_(None)).all()
         if email:
-            invites = Invites.query.filter_by(email=email).all()
             for invite in invites:
                 if invite.expiry_task_id:
                     AsyncResult(invite.expiry_task_id).revoke()
-        else:
-            invites = Invites.query.filter_by(status="revoked").all()
         ids = [i.id for i in invites]
         if ids:
             InviteGroups.query.filter(InviteGroups.invite_id.in_(ids)).delete(synchronize_session=False)
             Invites.query.filter(Invites.id.in_(ids)).delete(synchronize_session=False)
             db.session.commit()
         print(f"Cleared {len(ids)} {f'invite(s) for {email}' if email else 'revoked invite(s)'}.")
+        if kept:
+            print(f"Kept {kept} invite(s) that an account was created from (the record of how it joined).")
 
     def _source_by_name(source_name):
         """The one DataSources row called `source_name`, or exit 1. data_sources.name has no

@@ -7,10 +7,11 @@ from datetime import datetime, timezone
 from bcrypt import hashpw, gensalt, checkpw
 from flask import flash, has_request_context, current_app
 from flask_login import current_user
+from sqlalchemy.orm import joinedload, selectinload
 
 # Internal Imports
 from data_viz.database import db
-from data_viz.database.models import (User, Invites, UserGroups, Groups, UserActivity, DataSources, GroupDataSources, Visuals,
+from data_viz.database.models import (User, Invites, InviteGroups, PasswordResets, UserGroups, Groups, UserActivity, DataSources, GroupDataSources, Visuals,
                                        GroupVisuals, GroupLandingVisuals, UserLandingChoices, UserStartingViews, VisualQuery, SiteAdminKey,
                                        VISUAL_VISIBILITY)
 from data_viz.auth.role_hierarchy import GROUP_ROLES, ROLE_HIERARCHY
@@ -19,9 +20,15 @@ from data_viz.auth.restricted import (RestrictedSourceRefusal, admin_reaches_gro
                                       restricted_source_ids, uncovered_source_ids)
 from data_viz.provinces import PROVINCE_LABELS
 from data_viz.starting_views import PAGES as STARTING_VIEW_PAGES, clean_view_query
-from data_viz.visual_query import _visual_has_data, accessible_provinces, displayable_visuals, landing_for
+from data_viz.visual_query import (_visual_has_data, accessible_provinces, displayable_by_province,
+                                   displayable_visuals, geo_predicates_for, landing_for, landing_inputs)
 
-def create_user(email, username, password, invited_by = None, status = User.STATUS_ACTIVE, site_admin = False):
+def create_user(email, username, password, invited_by = None, status = User.STATUS_ACTIVE, site_admin = False,
+                invite = None):
+    """Create an account. `invite` is the Invites row being accepted (accept_invite holds the
+    exact one the presented link names): it is marked accepted and tied to the new account. It
+    is never looked up by email here -- nothing makes pending invites unique per address, and a
+    seeded account must not consume an invite that happens to be pending for its address."""
     password_hash = hashpw(password.encode('utf-8'), gensalt()).decode('utf-8')
     user = User(
         email = email,
@@ -35,16 +42,15 @@ def create_user(email, username, password, invited_by = None, status = User.STAT
     db.session.add(user)
     db.session.commit()
 
+    if invite is not None:
+        invite.status = "accepted"
+        # Tie the invite to the account it created, with the name they signed up with: the
+        # invite keeps the address it was sent to, the account can change both later.
+        invite.accepted_user_id = user.id
+        invite.accepted_username = username
+        invite.accepted_at = datetime.now(timezone.utc).replace(tzinfo = None)
+        db.session.add(invite)
     if invited_by:
-        invite = Invites.query.filter_by(email = email, status = "pending").first()
-        if invite:
-            invite.status = "accepted"
-            # Tie the invite to the account it created, with the name they signed up with: the
-            # invite keeps the address it was sent to, the account can change both later.
-            invite.accepted_user_id = user.id
-            invite.accepted_username = username
-            invite.accepted_at = datetime.now(timezone.utc).replace(tzinfo = None)
-            db.session.add(invite)
         inviter = User.query.get(invited_by)
         details = f"Account created for {username} with email {email} with invite from {inviter.username}."
     else:
@@ -276,6 +282,22 @@ def set_site_admin_key(new_password, changed_by = None, ip_address = None):
     db.session.commit()
     return row
 
+# The UserActivity type every password change is logged under, and the details prefix of one made
+# on the account page (auth.account_change_password writes it, the Sign-in activity tab reads
+# it to tell the two apart).
+PASSWORD_SET_ACTIVITY = "password reset"
+PASSWORD_CHANGED_PREFIX = "Password changed by"
+
+def supersede_password_resets(user):
+    """Mark every unused password-reset link for `user` as used (not committed: the caller's
+    commit carries it). A reset link is a way into the account for whoever holds the mailbox it
+    went to, so it must not outlive a change to how the account is signed in to: a new password
+    (set_user_password) or a new email address (auth.account_confirm_email). Without this, a
+    link requested just before the change still sets a new password after it. Returns how many
+    were superseded."""
+    return PasswordResets.query.filter_by(user_id = user.id, used_at = None).update(
+        {"used_at": db.func.current_timestamp()}, synchronize_session = False)
+
 def set_user_password(user, new_password, ip_address = None, details = None):
     # Strength validation is the caller's job (same convention as set_site_admin_key). `details`
     # words the activity row for a caller other than the emailed reset link (the account page's
@@ -285,10 +307,12 @@ def set_user_password(user, new_password, ip_address = None, details = None):
     # Bump so every OTHER session for this account fails load_user's version check on its next
     # request -- the standard "reset my password to kick out whoever's in my account" expectation.
     user.session_version = (user.session_version or 0) + 1
+    # ...and so does any reset link still waiting in a mailbox (see supersede_password_resets).
+    supersede_password_resets(user)
 
     activity = UserActivity(
         user_id = user.id,
-        activity_type = "password reset",
+        activity_type = PASSWORD_SET_ACTIVITY,
         activity_target_type = "account",
         activity_target_id = user.id,
         details = details or f"Password reset completed for {user.username}",
@@ -345,11 +369,18 @@ def get_user_groups(user):
         group_ids = [membership.group_id for membership in memberships]
         return Groups.query.filter(Groups.id.in_(group_ids)).all()
 
+def _with_invite_history(query):
+    """Load, with the users, what invite_history reads for each row (the account's invite, its
+    groups and who sent it), instead of several lazy loads per user."""
+    invites = selectinload(User.accepted_invites)
+    return query.options(invites.selectinload(Invites.invite_groups).joinedload(InviteGroups.group),
+                         invites.joinedload(Invites.sent_by_user))
+
 def get_manageable_users(manager):
     """Users the manager can see/manage: everyone for a site admin, otherwise every
     user who shares at least one group the manager belongs to."""
     if manager.site_admin:
-        return User.query.all()
+        return _with_invite_history(User.query).all()
 
     group_ids = [group.id for group in get_user_groups(manager)]
     if not group_ids:
@@ -358,7 +389,51 @@ def get_manageable_users(manager):
     user_ids = db.session.query(UserGroups.user_id).filter(
         UserGroups.group_id.in_(group_ids)
     ).distinct()
-    return User.query.filter(User.id.in_(user_ids)).all()
+    return _with_invite_history(User.query.filter(User.id.in_(user_ids))).all()
+
+def invite_history(user, managed_group_ids, viewer = None):
+    """How `user`'s account came to exist, for their row of the user list as `viewer` (default:
+    the signed-in user) sees it -- {sent_on, inviter, site_admin_invite, groups, sent_to,
+    signed_up_as}, or None when there is nothing to show. `managed_group_ids` is None for a site
+    admin, who sees all of it.
+
+    A group manager sees it only for an invite that carried a group they manage, and only those
+    groups' names: what else was on the invite says which other groups the person belongs to.
+    The same goes for WHO sent it. An invite has one sender but any manager can add their own
+    group to someone else's pending invite, so the sender may have nothing to do with the
+    manager's groups; naming them would tell the manager that someone from another group
+    invited this person. So `inviter` is given to a manager only when it is themselves or
+    someone who manages one of the groups shown. For the same reason the groups are "on the
+    invite", never groups the sender invited them "into".
+
+    `sent_to` / `signed_up_as` are the invite's address and the username they signed up with,
+    each only when the account has changed it since."""
+    viewer = viewer if viewer is not None else current_user
+    invite = user.joined_invite
+    if invite is None:
+        return None
+    sees_all = managed_group_ids is None
+    shown = [ig for ig in invite.invite_groups if sees_all or ig.group_id in managed_group_ids]
+    if not sees_all and not shown:
+        return None
+    inviter = invite.sent_by_user
+    if inviter is not None and not sees_all and inviter.id != viewer.id:
+        manager_level = ROLE_HIERARCHY["Group Admin"]
+        manages_a_shown_group = any(
+            ROLE_HIERARCHY.get(m.role, -1) >= manager_level
+            for m in UserGroups.query.filter(UserGroups.user_id == inviter.id,
+                                             UserGroups.group_id.in_([ig.group_id for ig in shown])).all())
+        if not manages_a_shown_group:
+            inviter = None
+    return {
+        "sent_on": invite.sent_at,
+        "inviter": inviter.username if inviter is not None else None,
+        "site_admin_invite": bool(invite.site_admin_invite),
+        "groups": [ig.group.name for ig in shown],
+        "sent_to": invite.email if invite.email.lower() != user.email.lower() else None,
+        "signed_up_as": (invite.accepted_username
+                         if invite.accepted_username and invite.accepted_username != user.username else None),
+    }
 
 def get_directory_users(exclude_ids = ()):
     """Every ACTIVE account not in `exclude_ids`, by email -- the "All users" directory a
@@ -408,9 +483,11 @@ def set_group_data_sources(group_id, source_ids, changed_by = None, actor_label 
     # A group that loses a source loses its visual grants for that source: left behind they
     # would still be live access to an open source's Group-level visuals, with no way to revoke
     # them in the app (team grants are only editable for groups that hold the source).
-    # The same goes for a starting chart (GroupLandingVisuals) that rested on one of those grants:
-    # members can no longer see it, and left behind it would come back to life unasked if the
-    # source were re-attached and re-granted. A pick on a Public visual stays -- still visible.
+    # The same goes for the group's starting charts (GroupLandingVisuals) on that source's
+    # non-Public visuals, whether the pick rested on one of those grants or on the group holding
+    # the source (an owners-only pick): nobody in the group can see it through this group any
+    # more, and left behind it would come back to life unasked when the source is re-attached
+    # (and, for a granted one, re-granted). A pick on a Public visual stays -- still visible.
     grants_cleared = landing_cleared = 0
     if to_remove:
         detached = db.session.query(Visuals.id, Visuals.visibility).filter(
@@ -736,9 +813,10 @@ def set_source_visibility(source_id, visibility, changed_by = None):
 
 def set_province_default_visual(visual_id, changed_by = None):
     """Set (or unset) the SITE-WIDE landing visual for a province page: what the page opens on for
-    anyone whose own groups picked nothing they can see (see set_group_landing for the per-group
-    starting charts, and visual_query.resolve_landing for the order). The caller must already have
-    verified the actor is a site admin who may manage the visual's data source.
+    anyone with no starting chart of their own and whose groups picked nothing they can see (see
+    set_user_landing_choice / set_group_landing for those, and visual_query.landing_for for the
+    whole order). The caller must already have verified the actor is a site admin who may manage
+    the visual's data source.
 
     Only a root/level-1 visual may be the default -- the landing visual renders without drill-chain
     context, so a drill child would have no access point above it (raises ValueError). The default is
@@ -748,8 +826,9 @@ def set_province_default_visual(visual_id, changed_by = None):
     UserActivity row and returns the new is_default state.
 
     The cross-source clear is why this is a site-admin setting: a Data Owner sees only their own
-    sources, and used to be able to move the page off another owner's visual. One case is still
-    refused (ValueError, nothing changed): the province's current default sits on a restricted
+    sources, so one moving the default would take the page off another owner's visual unseen.
+    One case is refused even for a site admin (ValueError, nothing changed): the province's
+    current default sits on a restricted
     source the actor is not covered for -- they can neither see nor manage that visual, so they
     may not decide the page stops opening on it."""
     visual = Visuals.query.get(visual_id)
@@ -817,10 +896,10 @@ def _landing_pool(group_id, province = None):
         modal can say so.
     A pick is only ever served to a viewer who can see it (visual_query.resolve_landing), so an
     owners-only pick opens for the group's Data Owners and leaves everyone else on the site
-    default. Ordered by visual id."""
+    default. Only scopes that have a page (_page_scopes) are offered. Ordered by visual id."""
     granted = {gv.visual_id for gv in GroupVisuals.query.filter_by(group_id = group_id).all()}
     held = {gds.data_source_id for gds in GroupDataSources.query.filter_by(group_id = group_id).all()}
-    query = Visuals.query.filter(Visuals.level == "1", db.or_(
+    query = Visuals.query.filter(Visuals.level == "1", Visuals.province.in_(_page_scopes()), db.or_(
         Visuals.visibility == "public",
         Visuals.id.in_(granted),
         Visuals.data_source_id.in_(held)))
@@ -831,10 +910,7 @@ def _landing_pool(group_id, province = None):
         return {}, set()
     restricted = restricted_source_ids()
     # Batch the geo predicates the has-data check reads (one query, as accessible_provinces does).
-    geo_preds = defaultdict(list)
-    for row in VisualQuery.query.filter(VisualQuery.filter_type == "geo",
-                                        VisualQuery.for_visual_id.in_([v.id for v in visuals])).all():
-        geo_preds[row.for_visual_id].append(row.filter_value)
+    geo_preds = geo_predicates_for(visuals)
 
     pool, owners_only = {}, set()
     for visual in visuals:
@@ -858,13 +934,15 @@ def landing_candidates(group_id, province):
 def landing_scopes_for(group_id):
     """Rows for a group's "Starting charts" modal: one per scope where there is something to choose
     (two or more candidates) or a pick is already stored --
-    [{province, label, candidates, owners_only, current, stale}]. `owners_only` is the ids of
-    the candidates only the group's Data Owners can see (see _landing_pool). `current` is the
-    picked Visuals row (or None = the site default); `stale` flags a pick that is no longer a
-    candidate (its grant or visibility changed), which members are not served. The modal must
-    not NAME a stale pick: whoever opens it may no longer be allowed to see that visual (e.g. a
-    restricted source). Scopes where the group has visuals beyond the Public ones come first,
-    then alphabetical."""
+    [{province, label, candidates, owners_only, current_id, current, stale, own}]. `owners_only`
+    is the ids of the candidates only the group's Data Owners can see (see _landing_pool).
+    `current_id` is the picked visual's id (None = the site default) and `current` its Visuals
+    row. `stale` flags a pick that is no longer a candidate (its grant or visibility changed, or
+    its scope no longer has a page), which members are not served; `current` is then None, so
+    the modal has only the id to re-submit and cannot NAME the pick: whoever opens it may no
+    longer be allowed to see that visual (e.g. a restricted source). `own` is whether the group
+    has candidates beyond the Public ones; those scopes come first, then alphabetical. (The route
+    adds `by_source`, the candidates grouped for the select.)"""
     pool, owners_only = _landing_pool(group_id)
     current = {row.province: row for row in GroupLandingVisuals.query.filter_by(group_id = group_id).all()}
     scopes = []
@@ -873,13 +951,16 @@ def landing_scopes_for(group_id):
         row = current.get(province)
         if len(candidates) < 2 and row is None:
             continue
+        candidate_ids = {c.id for c in candidates}
+        stale = row is not None and row.visual_id not in candidate_ids
         scopes.append({
             "province": province,
             "label": landing_scope_label(province),
             "candidates": candidates,
-            "owners_only": {c.id for c in candidates} & owners_only,
-            "current": row.visual if row is not None else None,
-            "stale": row is not None and row.visual_id not in {c.id for c in candidates},
+            "owners_only": candidate_ids & owners_only,
+            "current_id": row.visual_id if row is not None else None,
+            "current": row.visual if row is not None and not stale else None,
+            "stale": stale,
             "own": any(c.visibility != "public" for c in candidates),
         })
     scopes.sort(key = lambda scope: (not scope["own"], scope["label"]))
@@ -890,8 +971,9 @@ def set_group_landing(group_id, picks, changed_by = None):
     to None to go back to the site default; scopes not in `picks` are untouched. The caller must
     already have verified the actor may manage the group.
 
-    Every NEW pick must be one of landing_candidates for its scope, otherwise ValueError is raised
-    before anything is written (an unchanged pick is kept as it is, even if it has gone stale).
+    Every NEW pick must be one of landing_candidates for its scope -- so for a scope that has a
+    page (_page_scopes): never e.g. "canada-das" -- otherwise ValueError is raised before
+    anything is written (an unchanged pick is kept as it is, even if it has gone stale).
     Logs one UserActivity row and returns the list of changes (empty, and nothing logged, for a
     no-op)."""
     group = db.session.get(Groups, group_id)
@@ -956,23 +1038,31 @@ def _page_scopes():
 def user_starting_charts(user, provinces = None):
     """Rows for the "Starting charts" section of a user's account page: one per page they can
     open (`provinces` defaults to their accessible page scopes), ordered by label --
-    [{province, label, charts, by_category, chosen_id, default}]. `charts` is every top-level
-    visual they can see there (`by_category` the same list grouped by menu category, in menu
-    order), `chosen_id` their own choice (None if they made none, or can no longer see it) and
-    `default` the Visuals row the page opens on WITHOUT their choice (their group's pick, else
-    the site default...). A page with nothing they can see is left out."""
+    [{province, label, charts, by_category, chosen_id, stale, default}]. `charts` is every
+    top-level visual they can see there (`by_category` the same list grouped by menu category, in
+    menu order), `chosen_id` their own choice (None if they made none, or can no longer see it),
+    `stale` whether a choice is stored that they can no longer see (the page is on its default
+    meanwhile; the section says so without naming it) and `default` the Visuals row the page
+    opens on WITHOUT their choice (their group's pick, else the site default...). A page with
+    nothing they can see is left out.
+
+    Everything is loaded for all the pages at once (displayable_by_province, landing_inputs):
+    this runs for every page the user can open, on every render of the section."""
     if provinces is None:
         provinces = accessible_provinces(user) & _page_scopes()
     chosen = {row.province: row.visual_id
               for row in UserLandingChoices.query.filter_by(user_id = user.id).all()}
+    by_province = displayable_by_province(user, provinces)
+    inputs = landing_inputs(user)
     rows = []
     for province in provinces:
-        allowed = displayable_visuals(user, province)
+        allowed = by_province.get(province, [])
         charts = [v for v in allowed if v.level == "1"]
         if not charts:
             continue
-        default_name, _ = landing_for(user, province, allowed, personal = False)
+        default_name, _ = landing_for(user, province, allowed, personal = False, inputs = inputs)
         chosen_id = chosen.get(province)
+        chart_ids = {c.id for c in charts}
         # The same grouping and order as the page's own menu (menu_parent, first appearance).
         by_category = {}
         for chart in charts:
@@ -982,7 +1072,8 @@ def user_starting_charts(user, provinces = None):
             "label": landing_scope_label(province),
             "charts": charts,
             "by_category": list(by_category.items()),
-            "chosen_id": chosen_id if chosen_id in {c.id for c in charts} else None,
+            "chosen_id": chosen_id if chosen_id in chart_ids else None,
+            "stale": chosen_id is not None and chosen_id not in chart_ids,
             "default": next((v for v in allowed if v.name == default_name), None),
         })
     rows.sort(key = lambda row: row["label"])
@@ -991,8 +1082,11 @@ def user_starting_charts(user, provinces = None):
 def set_user_landing_choice(user, province, visual_id):
     """Set `user`'s own starting chart for `province` to `visual_id`, or clear it with None (the
     page goes back to their group's pick / the site default). The visual must be a top-level one
-    they can see on that page, otherwise ValueError and nothing is written. Returns the name of
-    the visual the page now opens on for them."""
+    they can see on that page, otherwise ValueError and nothing is written; so is a `province`
+    that has no page of its own (_page_scopes), cleared or set. Clearing also removes a stored
+    choice they can no longer see. Returns the name of the visual the page now opens on for them."""
+    if province not in _page_scopes():
+        raise ValueError("That page doesn't have a starting chart.")
     allowed = displayable_visuals(user, province)
     choice = UserLandingChoices.query.filter_by(user_id = user.id, province = province).first()
 
@@ -1034,14 +1128,17 @@ def set_user_landing_choice(user, province, visual_id):
 # (data_viz/starting_views.py knows the pages and cleans what is saved).
 
 def can_open_view_page(user, page):
-    """Whether `user` may open a starting-view page -- the same rules that show its nav link:
-    the DAS gate visual for both, plus at least one province to overlay for Confluence."""
-    if page not in STARTING_VIEW_PAGES:
+    """Whether `user` may open a starting-view page -- the same rules that show its nav link,
+    which each page declares in starting_views.PAGES: `gate_scope` (a scope they must be able to
+    see something in: the DAS gate visual) and `needs_province` (Confluence also needs at least
+    one province to overlay)."""
+    spec = STARTING_VIEW_PAGES.get(page)
+    if spec is None:
         return False
     accessible = accessible_provinces(user)
-    if "canada-das" not in accessible:
+    if spec["gate_scope"] not in accessible:
         return False
-    return page != "confluence" or bool(accessible & set(PROVINCE_LABELS))
+    return not spec["needs_province"] or bool(accessible & set(PROVINCE_LABELS))
 
 def saved_starting_view(user, page):
     """The query string `user` saved for `page`, or "" (also for an anonymous visitor)."""

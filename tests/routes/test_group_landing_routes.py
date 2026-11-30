@@ -1,7 +1,9 @@
 """Starting charts through the routes: a group's Data Owners pick what its members open a
 province on (Group Management -> Starting charts), and the province page's one-time notice for
 a member of two groups that disagree. A user's own choice is in test_account_routes.py."""
-from data_viz.database.models import GroupLandingVisuals, UserLandingChoices
+import pytest
+
+from data_viz.database.models import GroupLandingVisuals, UserActivity, UserLandingChoices
 
 from tests.factories import (
     add_membership,
@@ -16,6 +18,8 @@ from tests.factories import (
 )
 
 HX = {"HX-Request": "true"}
+
+pytestmark = pytest.mark.usefixtures("invented_provinces_are_pages")
 
 
 def _province(*names):
@@ -33,7 +37,7 @@ def _pick(group, province):
     return GroupLandingVisuals.query.filter_by(group_id=group.id, province=province).first()
 
 
-class TestOpeningViewsModal:
+class TestStartingChartsModal:
     def test_owner_sees_the_candidates(self, client, db_session, login_as):
         province, v = _province("one", "two")
         group, owner = _owned_group()
@@ -125,7 +129,7 @@ class TestOpeningViewsModal:
         assert "/login" in response.headers["Location"]
 
 
-class TestSetOpeningViews:
+class TestSetStartingCharts:
     def test_owner_sets_a_pick(self, client, db_session, login_as):
         province, v = _province("one", "two")
         group, owner = _owned_group()
@@ -155,6 +159,33 @@ class TestSetOpeningViews:
         assert response.status_code == 200
         assert "starting chart" in response.get_data(as_text=True)
         assert _pick(group, province) is None
+
+    def test_an_unchanged_stale_pick_does_not_block_the_save(self, client, db_session, login_as):
+        """The modal sends a stale pick back as the selected option; the owner's other change
+        must still go through, and the stale pick stays until they replace it."""
+        stale_province, _ = _province("one", "two")
+        gone = make_visual(province=stale_province, name="gone", visibility="group", level="1")
+        other_province, w = _province("three", "four")
+        group, owner = _owned_group()
+        set_landing(group, gone)
+        login_as(owner)
+        response = client.post(f"/v1/groups/{group.id}/landing", headers=HX,
+                               data={f"landing__{stale_province}": str(gone.id),
+                                     f"landing__{other_province}": str(w["four"].id)})
+        assert "Starting charts updated" in response.get_data(as_text=True)
+        assert _pick(group, stale_province).visual_id == gone.id
+        assert _pick(group, other_province).visual_id == w["four"].id
+
+    def test_the_modal_does_not_name_a_stale_pick(self, client, db_session, login_as):
+        province, _ = _province("one", "two")
+        gone = make_visual(province=province, name="gone", visibility="group", level="1",
+                           menu_name="A Chart They Lost")
+        group, owner = _owned_group()
+        set_landing(group, gone)
+        login_as(owner)
+        body = client.get(f"/v1/groups/{group.id}/landing", headers=HX).get_data(as_text=True)
+        assert f'<option value="{gone.id}" selected>Earlier pick (no longer available)</option>' in body
+        assert "A Chart They Lost" not in body
 
     def test_garbage_value_is_refused(self, client, db_session, login_as):
         province, _ = _province("one", "two")
@@ -242,6 +273,35 @@ class TestProvincePageNotice:
         assert response.get_json() == {"default": beta.name}
         row = UserLandingChoices.query.filter_by(user_id=user.id, province="yukon").one()
         assert row.visual_id == beta.id
+
+    def test_a_chart_they_cannot_see_is_a_400_with_the_reason(self, client, db_session, login_as):
+        """The notice's script leaves the page as it was on anything but a 200, and shows the
+        server's own reason."""
+        user, _, _ = self._disagreement()
+        hidden = make_visual(province="yukon", name=unique("hidden"), visibility="private",
+                             level="1")
+        login_as(user)
+        response = client.post("/v1/landing-choice/yukon", data={"visual_id": hidden.id})
+        assert response.status_code == 400
+        assert response.get_json()["error"] == "That isn't a chart you can start this page on."
+        assert UserLandingChoices.query.filter_by(user_id=user.id).count() == 0
+
+    def test_a_scope_with_no_page_is_a_400(self, client, db_session, login_as):
+        gate = make_visual(province="canada-das", name=unique("gate"), visibility="public", level="1")
+        user = login_as(make_user())
+        for visual_id in (str(gate.id), ""):
+            response = client.post("/v1/landing-choice/canada-das", data={"visual_id": visual_id})
+            assert response.status_code == 400
+            assert "error" in response.get_json()
+        assert UserLandingChoices.query.filter_by(user_id=user.id).count() == 0
+
+    def test_picking_the_same_chart_again_logs_nothing_more(self, client, db_session, login_as):
+        user, _, beta = self._disagreement()
+        login_as(user)
+        for _ in range(2):
+            assert client.post("/v1/landing-choice/yukon", data={"visual_id": beta.id}).status_code == 200
+        assert UserActivity.query.filter_by(user_id=user.id,
+                                            activity_type="landing_choice_updated").count() == 1
 
     def test_api_stops_asking_once_they_have_chosen(self, client, db_session, login_as):
         user, _, beta = self._disagreement()

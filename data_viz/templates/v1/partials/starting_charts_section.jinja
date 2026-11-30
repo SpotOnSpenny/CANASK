@@ -1,7 +1,11 @@
-{# The signed-in user's own starting chart for every page they can open
-   (auth_helpers.user_starting_charts): any top-level chart they can see there, or Default to go
-   with their group's pick / the site default. Swapped back in whole by /v1/landing-choice/<scope>
-   after every change. #}
+{# The Starting charts tab of My account. Two parts:
+   - the signed-in user's own starting chart for every page they can open
+     (auth_helpers.user_starting_charts): any top-level chart they can see there, or Default to
+     go with their group's pick / the site default;
+   - the saved starting view for the two pages with no chart list, Confluence and the DAS Explorer
+     (auth_helpers.user_starting_views).
+   Swapped back in whole after every change, by /v1/landing-choice/<scope> for the first part and
+   /v1/starting-view/<page> for the second. #}
 <div id="starting-charts-section">
     {% if not scopes %}
         <p class="text-muted mb-0">There are no pages for you to set up yet. Once you have access
@@ -43,6 +47,21 @@
                             </optgroup>
                             {% endfor %}
                         </select>
+                        {% endif %}
+                        {% if scope.stale %}
+                        {# A stored choice they can no longer see. Not named: they may not be
+                           allowed to see that chart any more. Left alone it would come back if
+                           the chart did, so offer to drop it. #}
+                        <div class="form-text text-warning-emphasis mb-0">
+                            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                            The chart you chose for this page isn't available to you any more, so
+                            it opens on the default.
+                            <button type="button" class="btn btn-link btn-sm p-0 align-baseline"
+                                    hx-post="/v1/landing-choice/{{ scope.province }}"
+                                    hx-vals='{"visual_id": ""}'
+                                    hx-target="#starting-charts-section"
+                                    hx-swap="outerHTML">Forget that choice</button>
+                        </div>
                         {% endif %}
                     </td>
                 </tr>

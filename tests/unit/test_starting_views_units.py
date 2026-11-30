@@ -77,6 +77,40 @@ class TestCleanViewQuery:
         with pytest.raises(ValueError):
             clean_view_query("somewhere", "a=b")
 
+    def test_a_links_fragment_is_dropped(self):
+        """Left on, it would be stored inside the last setting ("ds=id_all%23top"), which the
+        page then ignores as an unknown dataset."""
+        assert clean_view_query("das-explorer", "/v1/national/das-explorer?ds=id_all#top") == "ds=id_all"
+        assert clean_view_query("das-explorer", "ds=id_all&rows=province#chart") == "ds=id_all&rows=province"
+
+    def test_only_a_fragment_is_refused(self):
+        with pytest.raises(ValueError):
+            clean_view_query("das-explorer", "#top")
+
+    def test_link_without_a_scheme_is_accepted(self):
+        assert clean_view_query("das-explorer", "canask.example/v1/national/das-explorer?ds=quant") == "ds=quant"
+
+    def test_link_without_a_scheme_to_another_page_is_refused(self):
+        with pytest.raises(ValueError, match="DAS Explorer"):
+            clean_view_query("das-explorer", "canask.example/v1/national/confluence?ds=quant")
+
+    def test_link_with_no_settings_at_all_is_refused(self):
+        with pytest.raises(ValueError, match="doesn't carry any"):
+            clean_view_query("confluence", "https://canask.example/v1/national/confluence")
+
+    def test_a_bare_filter_prefix_is_not_a_setting(self):
+        """"f_" names no column."""
+        with pytest.raises(ValueError):
+            clean_view_query("das-explorer", "f_=BC")
+        assert clean_view_query("das-explorer", "ds=id_all&f_=BC") == "ds=id_all"
+
+    def test_every_page_says_who_may_open_it(self):
+        """auth_helpers.can_open_view_page reads these; a page without them must not quietly
+        take another page's rule."""
+        for key, spec in PAGES.items():
+            assert isinstance(spec["gate_scope"], str) and spec["gate_scope"], key
+            assert isinstance(spec["needs_province"], bool), key
+
     def test_every_page_has_a_label_and_path(self):
         for page in PAGES.values():
             assert page["label"] and page["path"].startswith("/v1/")

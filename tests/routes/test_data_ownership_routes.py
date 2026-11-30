@@ -166,8 +166,9 @@ class TestGroupSourceVisualsBulkGrant:
 
 
 class TestSiteDefaultStar:
-    """The page-wide default is a site-admin setting: a Data Owner sees only their own
-    sources, and used to be able to move a page off another owner's visual."""
+    """The page-wide default is a site-admin setting: it is one per page across every source,
+    and a Data Owner sees only their own sources, so one moving it would take the page off
+    another owner's visual unseen."""
 
     def test_owner_cannot_set_the_site_default(self, client, db_session, login_as):
         source, _, owner = _owned_source()
@@ -185,13 +186,14 @@ class TestSiteDefaultStar:
         client.post(f"/v1/visuals/{visual.id}/default")
         assert visual.is_default is True
 
-    def test_owner_is_pointed_at_opening_views(self, client, db_session, login_as):
+    def test_owner_is_told_why_and_pointed_at_starting_charts(self, client, db_session, login_as):
         source, _, owner = _owned_source()
         visual = make_visual(visibility="public", data_source=source, level="1")
         login_as(owner)
         client.post(f"/v1/visuals/{visual.id}/default")
         followup = client.get("/v1/data-ownership").get_data(as_text=True)
-        assert "Starting charts" in followup
+        # The refusal's own words: the page's standing help text also says "Starting charts".
+        assert "Only site admins can change a page" in followup
 
     def test_site_admin_sets_the_site_default(self, client, db_session, login_as):
         source, _, _ = _owned_source()

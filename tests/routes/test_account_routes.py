@@ -124,7 +124,6 @@ class TestStartingCharts:
         login_as(make_user())
         body = client.get("/v1/account/starting-charts", headers=HX).get_data(as_text=True)
         assert 'hx-post="/v1/landing-choice/yukon"' in body
-        assert "more than one group" not in body
 
     def test_chart_you_cannot_see_is_not_offered(self, client, db_session, login_as):
         _yukon("Alpha", "Beta")
@@ -136,11 +135,70 @@ class TestStartingCharts:
         assert "Hidden Chart" not in body
 
     def test_page_you_cannot_open_is_not_listed(self, client, db_session, login_as):
+        """Two charts, so the page WOULD get a row with a select if it were visible (a one-chart
+        page never renders one), and names that appear nowhere else on the page."""
         _yukon("Alpha", "Beta")
-        make_visual(province="nunavut", name=unique("priv"), visibility="private", level="1")
+        for name in ("Withheld One", "Withheld Two"):
+            make_visual(province="nunavut", name=unique("priv"), visibility="private", level="1",
+                        menu_name=name)
         login_as(make_user())
         body = client.get("/v1/account/starting-charts", headers=HX).get_data(as_text=True)
-        assert "/v1/landing-choice/nunavut" not in body
+        section = body[body.index('id="starting-charts-section"'):]
+        assert "/v1/landing-choice/nunavut" not in section
+        assert "Nunavut" not in section
+        assert "Withheld One" not in section and "Withheld Two" not in section
+
+    def test_the_same_page_is_listed_for_someone_who_can_open_it(self, client, db_session, login_as):
+        """The other half of the test above: it is the access check that hides it."""
+        for name in ("Withheld One", "Withheld Two"):
+            make_visual(province="nunavut", name=unique("priv"), visibility="private", level="1",
+                        menu_name=name)
+        login_as(make_user(site_admin=True))
+        body = client.get("/v1/account/starting-charts", headers=HX).get_data(as_text=True)
+        assert 'hx-post="/v1/landing-choice/nunavut"' in body
+        assert "Withheld One" in body
+
+    def test_the_das_gate_scope_is_never_a_page(self, client, db_session, login_as):
+        """"canada-das" backs the DAS Explorer's access check. It has visuals but no chart page."""
+        for name in ("Gate One", "Gate Two"):
+            make_visual(province="canada-das", name=unique("gate"), visibility="public", level="1",
+                        menu_name=name)
+        login_as(make_user(site_admin=True))
+        body = client.get("/v1/account/starting-charts", headers=HX).get_data(as_text=True)
+        assert "/v1/landing-choice/canada-das" not in body
+        assert "Gate One" not in body
+
+    def test_a_choice_you_can_no_longer_see_is_flagged_but_not_named(self, client, db_session,
+                                                                    login_as):
+        v = _yukon("Alpha", "Beta", default="Beta")
+        gone = make_visual(province="yukon", name=unique("gone"), visibility="private", level="1",
+                           menu_name="A Chart They Lost")
+        user = make_user()
+        choose_landing(user, gone)
+        login_as(user)
+        body = client.get("/v1/account/starting-charts", headers=HX).get_data(as_text=True)
+        assert "isn't available to you any more" in body
+        assert "A Chart They Lost" not in body
+        assert '<option value="" selected>Default (Beta Chart)</option>' in body
+
+    def test_forgetting_a_lost_choice_removes_it(self, client, db_session, login_as):
+        _yukon("Alpha", "Beta", default="Beta")
+        gone = make_visual(province="yukon", name=unique("gone"), visibility="private", level="1")
+        user = make_user()
+        choose_landing(user, gone)
+        login_as(user)
+        body = client.post("/v1/landing-choice/yukon", headers=HX,
+                           data={"visual_id": ""}).get_data(as_text=True)
+        assert UserLandingChoices.query.filter_by(user_id=user.id).count() == 0
+        assert "isn't available to you any more" not in body
+
+    def test_no_hint_without_a_lost_choice(self, client, db_session, login_as):
+        v = _yukon("Alpha", "Beta")
+        user = make_user()
+        choose_landing(user, v["Alpha"])
+        login_as(user)
+        body = client.get("/v1/account/starting-charts", headers=HX).get_data(as_text=True)
+        assert "isn't available to you any more" not in body
 
     def test_default_option_says_what_the_page_opens_on(self, client, db_session, login_as):
         _yukon("Alpha", "Beta", default="Beta")
@@ -175,7 +233,7 @@ class TestStartingCharts:
     def test_no_pages_says_so(self, client, db_session, login_as):
         login_as(make_user())
         body = client.get("/v1/account/starting-charts", headers=HX).get_data(as_text=True)
-        assert "Starting charts" in body
+        assert "There are no pages for you to set up yet" in body
         assert "/v1/landing-choice/" not in body
 
     def test_choosing_saves_and_rerenders_the_section(self, client, db_session, login_as):

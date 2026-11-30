@@ -31,6 +31,8 @@ def upgrade():
     op.add_column('invites', sa.Column('accepted_at', sa.DateTime(), nullable=True))
     op.create_foreign_key('fk_invites_accepted_user', 'invites', 'users',
                           ['accepted_user_id'], ['id'], ondelete='SET NULL')
+    # The user list reads each account's invite through this column.
+    op.create_index('ix_invites_accepted_user_id', 'invites', ['accepted_user_id'])
     op.execute("""
         UPDATE invites
            SET accepted_user_id = users.id,
@@ -51,6 +53,7 @@ def upgrade():
 
 
 def downgrade():
+    op.drop_index('ix_invites_accepted_user_id', table_name='invites')
     op.drop_constraint('fk_invites_accepted_user', 'invites', type_='foreignkey')
     op.drop_column('invites', 'accepted_at')
     op.drop_column('invites', 'accepted_username')

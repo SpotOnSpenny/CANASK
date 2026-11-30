@@ -11,24 +11,16 @@
 {% endfor %}
 <tr id="user-row-{{ user.id }}" data-scope="{{ 'other' if outside else 'mine' }}" data-groups="{{ row_group_ids|join(' ') }}">
     <td>{{ user.email }}
-        {# How this account came to exist: when it was invited, by whom, into what, and what it
-           was called then if it has changed since. The inviter is read through the invite, so
-           their CURRENT name shows. A group manager sees this only for an invite that carried a
-           group they manage, and only those groups: who invited someone, and into what, says
-           which other groups they belong to. Never on a directory (`outside`) row. #}
+        {# How this account came to exist: when it was invited, who sent the invite (their CURRENT
+           name), which groups were on it, and what the account was called then if that has
+           changed since. What a group manager may see of it is decided in one place,
+           auth_helpers.invite_history (only their own groups, and the sender only when that
+           says nothing about other groups). Never on a directory (`outside`) row. #}
         {% if not outside %}
-        {% set joined = user.joined_invite %}
+        {% set joined = invite_history(user, managed_group_ids) %}
         {% if joined %}
-            {% set joined_groups = [] %}
-            {% for ig in joined.invite_groups %}
-                {% if managed_group_ids is none or ig.group_id in managed_group_ids %}
-                    {% set _ = joined_groups.append(ig.group.name) %}
-                {% endif %}
-            {% endfor %}
-            {% if managed_group_ids is none or joined_groups %}
-        <div class="small text-body-secondary">Invited {{ joined.sent_at.strftime('%Y-%m-%d') }} by {{ joined.sent_by_user.username }}{% if joined.site_admin_invite %} (site admin invite){% elif joined_groups %} into {{ joined_groups | join(", ") }}{% endif %}{% if joined.email | lower != user.email | lower %} · as {{ joined.email }}{% endif %}{% if joined.accepted_username and joined.accepted_username != user.username %} · signed up as {{ joined.accepted_username }}{% endif %}</div>
-            {% endif %}
-        {% elif managed_group_ids is none %}
+        <div class="small text-body-secondary">Invited {{ joined.sent_on.strftime('%Y-%m-%d') }}{% if joined.inviter %} by {{ joined.inviter }}{% endif %}{% if joined.site_admin_invite %} (site admin invite){% elif joined.groups %} · groups on the invite: {{ joined.groups | join(", ") }}{% endif %}{% if joined.sent_to %} · as {{ joined.sent_to }}{% endif %}{% if joined.signed_up_as %} · signed up as {{ joined.signed_up_as }}{% endif %}</div>
+        {% elif managed_group_ids is none and not user.joined_invite %}
         <div class="small text-body-secondary">No invite on record</div>
         {% endif %}
         {% endif %}

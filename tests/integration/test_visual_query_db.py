@@ -5,6 +5,7 @@ from data_viz.visual_query import (
     accessible_provinces,
     allowed_visuals,
     build_province_menu,
+    displayable_by_province,
     displayable_visuals,
 )
 
@@ -16,6 +17,7 @@ from tests.factories import (
     make_group,
     make_user,
     make_visual,
+    make_visual_query,
     unique,
 )
 
@@ -117,6 +119,90 @@ class TestHasData:
         make_visual(province=province, name="map", visibility="public", metric=None,
                     data_shape="map_none")
         assert names(displayable_visuals(None, province)) == ["map"]
+
+
+class TestBatchedHasData:
+    """displayable_by_province answers "has data" from one pass over the facts
+    (reported_facts_for) where displayable_visuals asks per visual. Two spellings of one rule:
+    every case here must come out the same from both."""
+
+    def _cases(self):
+        """One province per has-data case. Returns {province: expected visual names}."""
+        expected = {}
+
+        def province_visual(case, value=5.0, predicate=True, fact_geo=None, data_type="counts",
+                            fact_dim2=None, **visual_fields):
+            province = unique(case)
+            source = make_data_source()
+            visual = make_visual(province=province, name=case, visibility="public", level="1",
+                                 metric="deaths", geo_type="province", data_source=source,
+                                 **visual_fields)
+            if predicate:
+                make_visual_query(visual, filter_value=province)
+            make_datapoint(source, geo=fact_geo or province, data_metric="deaths",
+                           data_value=value, data_type=data_type, dimension2_type=fact_dim2)
+            return province
+
+        expected[province_visual("reported")] = ["reported"]
+        expected[province_visual("all_zero", value=0.0)] = []
+        expected[province_visual("suppressed", value=None)] = []
+        expected[province_visual("no_predicate", predicate=False)] = []
+        expected[province_visual("other_geo", fact_geo="somewhere-else")] = []
+        expected[province_visual("additional_only", data_type="additional_rows")] = []
+        expected[province_visual("needs_dim2", dimension2_type="age_group")] = []
+        expected[province_visual("has_dim2", dimension2_type="age_group",
+                                 fact_dim2="age_group")] = ["has_dim2"]
+        expected[province_visual("unwanted_dim2", fact_dim2="age_group")] = []
+
+        # A nested geo type: any fact of that type counts, whichever geo it is for.
+        province = unique("regional")
+        source = make_data_source()
+        make_visual(province=province, name="regional", visibility="public", level="1",
+                    metric="deaths", geo_type="health_authority", data_source=source)
+        make_visual(province=province, name="wrong_type", visibility="public", level="1",
+                    metric="deaths", geo_type="city", data_source=source)
+        make_datapoint(source, geo="Northern", geo_type="health_authority", data_metric="deaths")
+        expected[province] = ["regional"]
+
+        # No geo type at all: any fact of the metric counts.
+        province = unique("anygeo")
+        source = make_data_source()
+        make_visual(province=province, name="anygeo", visibility="public", level="1",
+                    metric="samples", geo_type=None, data_source=source)
+        make_visual(province=province, name="other_metric", visibility="public", level="1",
+                    metric="visits", geo_type=None, data_source=source)
+        make_datapoint(source, geo="Northern", geo_type="health_authority", data_metric="samples")
+        expected[province] = ["anygeo"]
+
+        # A parent with no data takes its drill-down out with it; a structural map stays.
+        province = unique("orphan")
+        source = make_data_source()
+        make_visual(province=province, name="map", visibility="public", level="1", metric=None)
+        make_visual(province=province, name="empty_parent", visibility="public", level="1",
+                    metric="deaths", geo_type="health_authority", data_source=source,
+                    next_vis_name="child")
+        make_visual(province=province, name="child", visibility="public", level="2",
+                    metric=None, vis_parent_name="empty_parent")
+        expected[province] = ["map"]
+        return expected
+
+    def test_every_case_matches_the_per_visual_check(self, db_session):
+        expected = self._cases()
+        batched = displayable_by_province(None, list(expected))
+        for province, wanted in expected.items():
+            assert names(displayable_visuals(None, province)) == wanted, province
+            assert names(batched[province]) == wanted, province
+
+    def test_visibility_is_applied_per_viewer(self, db_session):
+        province = unique("prov")
+        make_visual(province=province, name="open", visibility="public", level="1")
+        make_visual(province=province, name="closed", visibility="private", level="1")
+        assert names(displayable_by_province(make_user(), [province])[province]) == ["open"]
+        assert names(displayable_by_province(make_user(site_admin=True), [province])[province]) == ["open", "closed"]
+
+    def test_province_with_no_visuals_is_an_empty_list(self, db_session):
+        province = unique("prov")
+        assert displayable_by_province(None, [province]) == {province: []}
 
 
 class TestBuildProvinceMenu:

@@ -183,6 +183,22 @@ def client(app, db_session, app_context):
 
 
 @pytest.fixture()
+def invented_provinces_are_pages(monkeypatch):
+    """The starting-chart helpers only accept a scope that has a page of its own (the active
+    provinces and the national dashboards; never the DAS gate scope "canada-das"). The landing
+    tests invent a province per test (unique("prov")) so they can't see each other's visuals;
+    with this, every scope that has a visual counts as a page -- except "canada-das", so the
+    rule itself stays testable."""
+    from data_viz.auth import auth_helpers
+    from data_viz.database.models import Visuals
+
+    def scopes():
+        return {province for (province,) in _db.session.query(Visuals.province).distinct()} - {"canada-das"}
+
+    monkeypatch.setattr(auth_helpers, "_page_scopes", scopes)
+
+
+@pytest.fixture()
 def ses_outbox(monkeypatch):
     """Capture outbound email. Patches the names BOUND at the call sites, not the definition
     site: data_viz.main imports send_ses_email_result (it stores the failure reason), the auth

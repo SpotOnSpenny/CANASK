@@ -8,13 +8,17 @@ import pytest
 from bcrypt import checkpw
 from flask import current_app
 
+from sqlalchemy.exc import IntegrityError, OperationalError
+
+from data_viz.auth.auth import ACCOUNT_TABS, _about, _account_activity_label
 from data_viz.database import db
 from data_viz.database.models import PasswordResets, User, UserActivity
 
-from tests.factories import TEST_PASSWORD, make_user, unique
+from tests.factories import TEST_PASSWORD, make_password_reset, make_user, unique
 
 HX = {"HX-Request": "true"}
 NEW_PASSWORD = "Another-strong-pw2?"
+CONFIRM_URL = "/v1/account/confirm-email"
 
 
 def _password_is(user, password):
@@ -23,6 +27,31 @@ def _password_is(user, password):
 
 def _activity(user, activity_type):
     return UserActivity.query.filter_by(user_id=user.id, activity_type=activity_type).all()
+
+
+def _fail_next_commit(monkeypatch, error):
+    """Make the next db.session.commit() raise `error`, once. The route answers a failed commit
+    with a rollback, which must land on a SAVEPOINT, not on the db_session fixture's outer
+    transaction (that would take the test's user with it): commit the fixture rows first, then
+    open a savepoint on every bound connection for the request's session to join."""
+    real_commit = db.session.commit
+    real_commit()
+    for connection in db.engines.values():
+        connection.begin_nested()
+
+    def commit():
+        monkeypatch.setattr(db.session, "commit", real_commit)
+        raise error
+
+    monkeypatch.setattr(db.session, "commit", commit)
+
+
+def _reset_link_still_works(client, reset):
+    """Whether a password-reset link is still accepted, tried from a signed-out browser."""
+    with client.session_transaction() as sess:
+        sess.clear()
+    client.get(f"/v1/reset-password/{reset.token}")
+    return client.get("/v1/reset-password").status_code == 200
 
 
 class TestTabs:
@@ -44,6 +73,36 @@ class TestTabs:
         body = client.get("/v1/account", headers=HX).get_data(as_text=True)
         assert 'hx-post="/v1/account/username"' in body
         assert 'hx-post="/v1/account/email"' in body
+
+    def test_every_tab_opens_on_its_own_partial(self, client, db_session, app, login_as):
+        """A tab's partial comes from its ACCOUNT_TABS entry; a tab without one must fail here,
+        not quietly render Account info."""
+        login_as(make_user())
+        markers = {"info": 'hx-post="/v1/account/username"',
+                   "starting-charts": 'id="starting-charts-section"',
+                   "password": 'hx-post="/v1/account/password"',
+                   "sign-ins": "No recent activity"}
+        assert set(markers) == {key for key, _, _ in ACCOUNT_TABS}
+        for key, _, partial in ACCOUNT_TABS:
+            app.jinja_env.get_template(partial)
+            url = "/v1/account" if key == "info" else f"/v1/account/{key}"
+            body = client.get(url, headers=HX).get_data(as_text=True)
+            assert markers[key] in body, key
+            for other, marker in markers.items():
+                if other != key:
+                    assert marker not in body, (key, other)
+
+    def test_unknown_tab_goes_to_the_first(self, client, db_session, login_as):
+        login_as(make_user())
+        response = client.get("/v1/account/nonsense")
+        assert response.status_code == 302 and response.headers["Location"].endswith("/v1/account")
+
+    def test_form_errors_the_page_cannot_swap_in_are_flashed(self, client, db_session, login_as):
+        """The forms are rate limited and htmx does not swap a 429/500 body: main.js turns one
+        into a flash for anything inside [data-hx-flash-errors]."""
+        login_as(make_user())
+        body = client.get("/v1/account", headers=HX).get_data(as_text=True)
+        assert 'id="account-div" class="container py-4" data-hx-flash-errors' in body
 
 
 class TestChangePassword:
@@ -83,6 +142,37 @@ class TestChangePassword:
         self._post(client, current_password="Not-my-password-1!")
         rows = _activity(user, "authentication attempt")
         assert len(rows) == 1 and rows[0].details.startswith("Failed login")
+
+    def test_overlong_current_password_is_just_a_wrong_password(self, client, db_session, login_as):
+        """bcrypt raises for input over 72 bytes; that must not be a 500 with nothing logged."""
+        user = login_as(make_user())
+        response = self._post(client, current_password="x" * 100)
+        assert response.status_code == 200
+        assert "current password is incorrect" in response.get_data(as_text=True)
+        assert _password_is(user, TEST_PASSWORD)
+        assert _activity(user, "authentication attempt")[0].details.startswith("Failed login")
+
+    def test_a_pending_reset_link_dies_with_the_change(self, client, db_session, login_as):
+        """A reset link sitting in a mailbox is a way in for whoever reads that mailbox.
+        Changing the password is how its owner shuts them out."""
+        user = login_as(make_user())
+        reset = make_password_reset(user)
+        self._post(client)
+        assert _password_is(user, NEW_PASSWORD)
+        assert reset.used_at is not None
+        assert not _reset_link_still_works(client, reset)
+
+    def test_a_reset_link_survives_a_refused_change(self, client, db_session, login_as):
+        user = login_as(make_user())
+        reset = make_password_reset(user)
+        self._post(client, current_password="Not-my-password-1!")
+        assert reset.used_at is None
+
+    def test_someone_elses_reset_link_is_untouched(self, client, db_session, login_as):
+        other_reset = make_password_reset(make_user())
+        login_as(make_user())
+        self._post(client)
+        assert other_reset.used_at is None
 
     def test_too_many_wrong_guesses_locks_the_form(self, client, db_session, login_as,
                                                    monkeypatch):
@@ -149,6 +239,27 @@ class TestChangeUsername:
         assert user.username == old
         assert "already taken" in body
 
+    def test_losing_a_race_for_the_name_says_taken(self, client, db_session, login_as,
+                                                   monkeypatch):
+        """Two people can pass the "is it free?" check at once; the unique index decides."""
+        user = login_as(make_user())
+        old = user.username
+        _fail_next_commit(monkeypatch, IntegrityError("UPDATE users", {}, Exception("uq_users_username_lower")))
+        body = self._post(client, unique("wanted")).get_data(as_text=True)
+        assert "already taken" in body
+        assert user.username == old
+
+    def test_a_database_failure_is_not_reported_as_a_taken_name(self, client, db_session, login_as,
+                                                                monkeypatch):
+        user = login_as(make_user())
+        old = user.username
+        _fail_next_commit(monkeypatch, OperationalError("UPDATE users", {}, Exception("connection lost")))
+        body = self._post(client, unique("wanted")).get_data(as_text=True)
+        assert "already taken" not in body
+        assert "couldn&#39;t change your username just now" in body
+        assert user.username == old
+        assert _activity(user, "username_changed") == []
+
     def test_changing_only_the_case_of_your_own_name_is_allowed(self, client, db_session,
                                                                 login_as):
         user = login_as(make_user(username=unique("casey")))
@@ -211,6 +322,30 @@ class TestUsernameChangeLimit:
         self._backdate(user, hours=20)
         body = self._post(client, unique("third")).get_data(as_text=True)
         assert "about 4 hours" in body
+
+    def test_the_wait_runs_from_the_oldest_change_that_counts(self, client, db_session, login_as):
+        """Two changes, 20 hours and 1 hour ago: a slot opens when the OLDER one leaves the
+        window (4 hours), not the newer (23)."""
+        user = login_as(make_user())
+        self._post(client, unique("first"))
+        self._post(client, unique("second"))
+        older, newer = sorted(_activity(user, "username_changed"), key=lambda row: row.id)
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        older.timestamp, newer.timestamp = now - timedelta(hours=20), now - timedelta(hours=1)
+        db.session.flush()
+        assert "about 4 hours" in self._post(client, unique("third")).get_data(as_text=True)
+
+    def test_a_change_that_has_left_the_window_frees_its_slot(self, client, db_session, login_as):
+        user = login_as(make_user())
+        self._post(client, unique("first"))
+        self._post(client, unique("second"))
+        older, newer = sorted(_activity(user, "username_changed"), key=lambda row: row.id)
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        older.timestamp, newer.timestamp = now - timedelta(hours=25), now - timedelta(hours=1)
+        db.session.flush()
+        third = unique("third")
+        self._post(client, third)
+        assert user.username == third
 
     def test_changes_older_than_the_window_do_not_count(self, client, db_session, login_as):
         user = login_as(make_user())
@@ -288,8 +423,62 @@ class TestRequestEmailChange:
 
     def test_request_is_logged(self, client, db_session, login_as, ses_outbox):
         user = login_as(make_user())
-        self._post(client, f"{unique('fresh')}@example.org")
-        assert len(_activity(user, "email_change_requested")) == 1
+        new = f"{unique('fresh')}@example.org"
+        self._post(client, new)
+        (row,) = _activity(user, "email_change_requested")
+        assert row.details == f"Email change requested to {new} (confirmation sent)"
+
+    def test_overlong_password_is_just_a_wrong_password(self, client, db_session, login_as,
+                                                        ses_outbox):
+        user = login_as(make_user())
+        response = self._post(client, f"{unique('fresh')}@example.org", password="x" * 100)
+        assert response.status_code == 200
+        assert "current password is incorrect" in response.get_data(as_text=True)
+        assert ses_outbox == []
+
+    def test_a_failed_send_says_so_and_is_not_counted(self, client, db_session, login_as,
+                                                      monkeypatch):
+        """A mail outage must not tell people a link is on its way, nor use up their allowance
+        for the day without one message going out."""
+        monkeypatch.setattr("data_viz.auth.auth.send_ses_email", lambda *args: False)
+        user = login_as(make_user())
+        new = f"{unique('fresh')}@example.org"
+        for _ in range(4):                       # more than the cap of 3
+            body = self._post(client, new).get_data(as_text=True)
+            assert "couldn&#39;t send the confirmation email" in body
+            assert "sent a confirmation link" not in body
+        assert _activity(user, "email_change_requested") == []
+        rows = _activity(user, "email_change_not_sent")
+        assert len(rows) == 4 and "could not be sent" in rows[0].details
+
+    def test_a_send_that_blows_up_is_a_failed_send(self, client, db_session, login_as, monkeypatch):
+        def explode(*args):
+            raise RuntimeError("no route to the mail service")
+        monkeypatch.setattr("data_viz.auth.auth.send_ses_email", explode)
+        user = login_as(make_user())
+        response = self._post(client, f"{unique('fresh')}@example.org")
+        assert response.status_code == 200
+        assert "couldn&#39;t send the confirmation email" in response.get_data(as_text=True)
+        assert len(_activity(user, "email_change_not_sent")) == 1
+
+    def test_without_a_public_address_nothing_is_sent_or_counted(self, client, db_session, login_as,
+                                                                 ses_outbox, monkeypatch):
+        monkeypatch.setitem(current_app.config, "PUBLIC_BASE_URL", "")
+        user = login_as(make_user())
+        body = self._post(client, f"{unique('fresh')}@example.org").get_data(as_text=True)
+        assert "aren&#39;t available right now" in body
+        assert "sent a confirmation link" not in body
+        assert ses_outbox == []
+        assert _activity(user, "email_change_requested") == []
+
+    def test_a_request_that_cannot_be_recorded_sends_nothing(self, client, db_session, login_as,
+                                                             ses_outbox, monkeypatch):
+        """The row is what the cap counts. Mail the cap never hears about is the thing to avoid."""
+        user = login_as(make_user())
+        _fail_next_commit(monkeypatch, OperationalError("INSERT", {}, Exception("connection lost")))
+        body = self._post(client, f"{unique('fresh')}@example.org").get_data(as_text=True)
+        assert "couldn&#39;t start that just now" in body
+        assert ses_outbox == []
 
     def test_wrong_password_sends_nothing(self, client, db_session, login_as, ses_outbox):
         user = login_as(make_user())
@@ -314,11 +503,21 @@ class TestRequestEmailChange:
             self, client, db_session, login_as, ses_outbox):
         """No "that address is taken": it would tell any signed-in user who has an account."""
         other = make_user()
-        login_as(make_user())
+        user = login_as(make_user())
+        sent_flash = "We&#39;ve sent a confirmation link to {address}. Your email stays"
         taken_body = self._post(client, other.email).get_data(as_text=True)
         assert ses_outbox == []
-        assert "confirmation link" in taken_body
+        # The flash itself, not just the words "confirmation link": the form on this tab says
+        # those whenever it is shown.
+        assert sent_flash.format(address=other.email) in taken_body
         assert "already" not in taken_body
+        (row,) = _activity(user, "email_change_requested")
+        assert "address already in use, nothing sent" in row.details
+
+        fresh = f"{unique('fresh')}@example.org"
+        fresh_body = self._post(client, fresh).get_data(as_text=True)
+        assert sent_flash.format(address=fresh) in fresh_body
+        assert len(ses_outbox) == 1
 
     def test_anonymous_is_sent_to_login(self, client, db_session, ses_outbox):
         response = self._post(client, "someone@example.org")
@@ -424,6 +623,22 @@ class TestEmailChangeLimit:
         assert "You can ask again" not in body
 
 
+def _confirm(client, link):
+    """Open the emailed link, then press Confirm on the page it lands on."""
+    client.get(link)
+    return client.post(CONFIRM_URL, headers=HX)
+
+
+def _forged_token(user, **claims):
+    """An email-change token signed with the real key, with `claims` changed or (None) removed."""
+    payload = {"purpose": "email_change", "user_id": user.id, "old_email": user.email,
+               "new_email": f"{unique('forged')}@example.org", "sv": user.session_version,
+               "exp": (datetime.now(timezone.utc) + timedelta(minutes=30)).timestamp()}
+    payload.update(claims)
+    payload = {key: value for key, value in payload.items() if value is not None}
+    return jwt.encode(payload, current_app.config["PASSWORD_RESET_JWT_SECRET"], algorithm="HS256")
+
+
 class TestConfirmEmailChange:
     @pytest.fixture()
     def pending(self, client, db_session, login_as, ses_outbox):
@@ -439,52 +654,152 @@ class TestConfirmEmailChange:
     def test_opening_the_link_asks_before_changing_anything(self, client, pending):
         """A GET must not apply it: mail scanners open links."""
         user, old, new, link = pending
-        body = client.get(link).get_data(as_text=True)
+        body = client.get(link, follow_redirects=True).get_data(as_text=True)
         assert user.email == old
         assert new in body
-        assert f'hx-post="{link}"' in body
+        assert f'hx-post="{CONFIRM_URL}"' in body
+
+    def test_the_link_is_not_left_in_the_address_or_the_page(self, client, pending):
+        """The token is a bearer credential: after the first hop it lives in the session, so it
+        is not in the address bar, the Referer, or the confirming POST's log line."""
+        user, old, new, link = pending
+        token = link.rsplit("/", 1)[1]
+        response = client.get(link)
+        assert response.status_code == 302 and response.headers["Location"].endswith(CONFIRM_URL)
+        assert token not in client.get(CONFIRM_URL).get_data(as_text=True)
 
     def test_the_confirm_page_opens_when_signed_out(self, client, pending):
         user, old, new, link = pending
         with client.session_transaction() as sess:
             sess.clear()
-        response = client.get(link)
+        response = client.get(link, follow_redirects=True)
         assert response.status_code == 200
-        assert f'hx-post="{link}"' in response.get_data(as_text=True)
+        assert f'hx-post="{CONFIRM_URL}"' in response.get_data(as_text=True)
         assert user.email == old
+
+    def test_the_confirm_page_flashes_errors_it_cannot_swap_in(self, client, pending):
+        user, old, new, link = pending
+        assert "data-hx-flash-errors" in client.get(link, follow_redirects=True).get_data(as_text=True)
 
     def test_confirming_changes_the_email(self, client, pending):
         user, old, new, link = pending
-        client.post(link, headers=HX)
+        _confirm(client, link)
         assert user.email == new
+
+    def test_confirming_without_having_opened_a_link_changes_nothing(self, client, pending):
+        user, old, new, link = pending
+        response = client.post(CONFIRM_URL, headers=HX)
+        assert user.email == old
+        assert response.status_code == 204 and "HX-Redirect" in response.headers
+
+    def test_the_link_itself_does_not_take_a_post(self, client, pending):
+        user, old, new, link = pending
+        assert client.post(link, headers=HX).status_code == 405
+        assert user.email == old
 
     def test_confirming_is_logged_with_both_addresses(self, client, pending):
         user, old, new, link = pending
-        client.post(link, headers=HX)
+        _confirm(client, link)
         (row,) = _activity(user, "email_changed")
         assert old in row.details and new in row.details
 
     def test_old_address_is_told(self, client, pending, ses_outbox):
         user, old, new, link = pending
-        client.post(link, headers=HX)
+        _confirm(client, link)
         (notice,) = ses_outbox
         assert notice.to == [old]
         assert new in notice.html
+
+    def test_whether_the_old_address_was_told_is_recorded(self, client, pending, ses_outbox):
+        user, old, new, link = pending
+        _confirm(client, link)
+        (row,) = _activity(user, "email_change_notice")
+        assert row.details == f"Notice of the email change sent to {old}"
+
+    def test_a_notice_that_could_not_be_sent_is_recorded_and_the_change_stands(
+            self, client, pending, monkeypatch):
+        """It is the only alert the old mailbox gets; a failure must leave a trace."""
+        user, old, new, link = pending
+        monkeypatch.setattr("data_viz.auth.auth.send_ses_email", lambda *args: False)
+        response = _confirm(client, link)
+        assert user.email == new
+        assert response.status_code == 204 and "HX-Redirect" in response.headers
+        (row,) = _activity(user, "email_change_notice")
+        assert row.details == f"Notice of the email change could NOT be sent to {old}"
+
+    def test_a_notice_that_blows_up_does_not_undo_or_hide_the_change(self, client, pending,
+                                                                    monkeypatch):
+        user, old, new, link = pending
+
+        def explode(*args):
+            raise RuntimeError("no route to the mail service")
+        monkeypatch.setattr("data_viz.auth.auth.send_ses_email", explode)
+        response = _confirm(client, link)
+        assert user.email == new
+        assert response.status_code == 204 and "HX-Redirect" in response.headers
+        assert "could NOT be sent" in _activity(user, "email_change_notice")[0].details
 
     def test_works_when_signed_out(self, client, pending):
         """The link is opened from the new mailbox, quite possibly on another device."""
         user, old, new, link = pending
         with client.session_transaction() as sess:
             sess.clear()
-        client.post(link, headers=HX)
+        _confirm(client, link)
         assert user.email == new
+
+    def test_confirming_signed_out_does_not_sign_you_in(self, client, pending):
+        """The link proves control of the new mailbox. It is not a sign-in link."""
+        user, old, new, link = pending
+        with client.session_transaction() as sess:
+            sess.clear()
+        response = _confirm(client, link)
+        assert user.email == new
+        assert "/login" in response.headers["HX-Redirect"]
+        assert client.get("/v1/account").status_code == 302
+
+    def test_confirming_as_someone_else_does_not_switch_accounts(self, client, pending, login_as):
+        user, old, new, link = pending
+        other = login_as(make_user())
+        _confirm(client, link)
+        assert user.email == new
+        with client.session_transaction() as sess:
+            assert sess["_user_id"] == other.get_id()
+        assert other.username in client.get("/v1/account", headers=HX).get_data(as_text=True)
+
+    def test_confirming_from_your_own_session_keeps_you_signed_in(self, client, pending):
+        """The change signs the account out everywhere (the version bump); the session that
+        confirmed it is signed straight back in."""
+        user, old, new, link = pending
+        before = user.get_id()
+        _confirm(client, link)
+        assert user.get_id() != before
+        response = client.get("/v1/account", headers=HX)
+        assert response.status_code == 200 and new in response.get_data(as_text=True)
+
+    def test_a_reset_link_in_the_old_mailbox_dies_with_the_change(self, client, pending):
+        """Moving the account off an address is how its owner shuts that mailbox out. A reset
+        link already sitting in it must not still set a new password afterwards."""
+        user, old, new, link = pending
+        reset = make_password_reset(user)
+        _confirm(client, link)
+        assert user.email == new
+        assert reset.used_at is not None
+        assert not _reset_link_still_works(client, reset)
+
+    def test_a_reset_link_survives_a_link_that_is_refused(self, client, pending):
+        user, old, new, link = pending
+        reset = make_password_reset(user)
+        make_user(email=new)                      # the address was taken meanwhile
+        _confirm(client, link)
+        assert user.email == old
+        assert reset.used_at is None
 
     def test_link_cannot_be_used_twice(self, client, pending):
         user, old, new, link = pending
-        client.post(link, headers=HX)
+        _confirm(client, link)
         user.email = old            # as if they later changed back
         db.session.flush()
-        client.post(link, headers=HX)
+        _confirm(client, link)
         assert user.email == old
 
     def test_a_second_request_is_dead_once_the_first_is_confirmed(self, client, pending,
@@ -494,8 +809,8 @@ class TestConfirmEmailChange:
         client.post("/v1/account/email", headers=HX,
                     data={"new_email": other_new, "current_password": TEST_PASSWORD})
         second_link = _confirm_link(ses_outbox)
-        client.post(link, headers=HX)
-        client.post(second_link, headers=HX)
+        _confirm(client, link)
+        _confirm(client, second_link)
         assert user.email == new
 
     def test_link_dies_when_the_password_changes(self, client, pending):
@@ -505,37 +820,48 @@ class TestConfirmEmailChange:
         client.post("/v1/account/password", headers=HX,
                     data={"current_password": TEST_PASSWORD, "new_password": NEW_PASSWORD,
                           "confirm_password": NEW_PASSWORD})
-        client.post(link, headers=HX)
+        _confirm(client, link)
+        assert user.email == old
+
+    def test_a_link_already_opened_dies_with_the_password_too(self, client, pending):
+        """The token is re-read from the session on the confirming POST, not trusted from the
+        first hop."""
+        user, old, new, link = pending
+        client.get(link)
+        client.post("/v1/account/password", headers=HX,
+                    data={"current_password": TEST_PASSWORD, "new_password": NEW_PASSWORD,
+                          "confirm_password": NEW_PASSWORD})
+        client.post(CONFIRM_URL, headers=HX)
         assert user.email == old
 
     def test_address_taken_in_the_meantime_is_refused(self, client, pending):
         user, old, new, link = pending
         make_user(email=new)
-        client.post(link, headers=HX)
+        _confirm(client, link)
         assert user.email == old
 
     def test_deactivated_account_is_refused(self, client, pending):
         user, old, new, link = pending
         user.status = User.STATUS_DEACTIVATED
         db.session.flush()
-        client.post(link, headers=HX)
+        _confirm(client, link)
         assert user.email == old
 
     def test_tampered_link_is_refused_and_logged(self, client, pending):
         user, old, new, link = pending
-        response = client.post(link[:-3] + "abc", headers=HX)
+        response = client.get(link[:-3] + "abc")
+        assert response.status_code == 302
+        assert not response.headers["Location"].endswith(CONFIRM_URL)
+        client.post(CONFIRM_URL, headers=HX)
         assert user.email == old
-        assert response.status_code in (200, 204, 302)
-        assert UserActivity.query.filter_by(activity_type="email_change_token_rejected").count() == 1
+        (row,) = UserActivity.query.filter_by(activity_type="email_change_token_rejected").all()
+        assert row.details == "invalid or tampered"
 
     def test_expired_link_is_refused(self, client, db_session, login_as):
         user = login_as(make_user())
         old = user.email
-        token = jwt.encode({"purpose": "email_change", "user_id": user.id, "old_email": old,
-                            "new_email": "late@example.org", "sv": user.session_version,
-                            "exp": (datetime.now(timezone.utc) - timedelta(minutes=1)).timestamp()},
-                           current_app.config["PASSWORD_RESET_JWT_SECRET"], algorithm="HS256")
-        client.post(f"/v1/account/confirm-email/{token}", headers=HX)
+        token = _forged_token(user, exp=(datetime.now(timezone.utc) - timedelta(minutes=1)).timestamp())
+        _confirm(client, f"{CONFIRM_URL}/{token}")
         assert user.email == old
 
     def test_a_password_reset_link_is_not_an_email_change_link(self, client, db_session,
@@ -545,31 +871,61 @@ class TestConfirmEmailChange:
         reset = PasswordResets.create(
             current_app.config["PASSWORD_RESET_JWT_SECRET"], user_id=user.id,
             expires_at=datetime.now(timezone.utc) + timedelta(minutes=30))
-        client.post(f"/v1/account/confirm-email/{reset.token}", headers=HX)
+        _confirm(client, f"{CONFIRM_URL}/{reset.token}")
         assert user.email == old
+
+    @pytest.mark.parametrize("purpose", ["password_reset", None])
+    def test_only_the_purpose_claim_makes_it_an_email_change_link(self, client, db_session,
+                                                                  login_as, purpose):
+        """Both kinds of link are signed with the same key. A token that is right in every
+        other respect -- account, addresses, session version, expiry -- is still refused
+        without purpose="email_change", and the log says why."""
+        user = login_as(make_user())
+        old = user.email
+        _confirm(client, f"{CONFIRM_URL}/{_forged_token(user, purpose=purpose)}")
+        assert user.email == old
+        (row,) = UserActivity.query.filter_by(activity_type="email_change_token_rejected").all()
+        assert row.details == "wrong token purpose"
+
+    def test_the_same_token_with_the_right_purpose_is_accepted(self, client, db_session, login_as,
+                                                               ses_outbox):
+        """The control for the test above: nothing else about the forged token is wrong."""
+        user = login_as(make_user())
+        token = _forged_token(user)
+        _confirm(client, f"{CONFIRM_URL}/{token}")
+        assert user.email != "" and user.email.startswith("forged")
 
 
 class TestSignInActivity:
-    def _log(self, user, details, activity_type="authentication attempt", ip="203.0.113.7"):
-        db.session.add(UserActivity(user_id=user.id, activity_type=activity_type,
-                                    activity_target_type="User", activity_target_id=user.id,
-                                    details=details, ip_address=ip))
+    def _log(self, user, details, activity_type="authentication attempt", ip="203.0.113.7",
+             when=None):
+        row = UserActivity(user_id=user.id, activity_type=activity_type,
+                           activity_target_type="User", activity_target_id=user.id,
+                           details=details, ip_address=ip)
+        if when is not None:
+            row.timestamp = when
+        db.session.add(row)
         db.session.flush()
 
     def test_lists_your_sign_ins_and_failed_attempts(self, client, db_session, login_as):
         user = login_as(make_user())
         self._log(user, "Successful login", ip="203.0.113.7")
-        self._log(user, f"Failed login attempt for {user.email}, using identifier hunter2",
+        self._log(user, f"Failed login attempt for {user.email}, using identifier {user.username}",
                   ip="198.51.100.9")
         body = client.get("/v1/account/sign-ins", headers=HX).get_data(as_text=True)
         assert "Signed in" in body and "203.0.113.7" in body
         assert "Failed sign-in attempt" in body and "198.51.100.9" in body
 
-    def test_does_not_echo_what_was_typed_at_the_login_form(self, client, db_session, login_as):
-        """A mistyped identifier is often a password pasted into the wrong box."""
+    def test_rows_are_described_never_quoted(self, client, db_session, login_as):
+        """The details column is internal log wording. (The row is one the login form writes:
+        a failed attempt is attached to an account only when the identifier matched its
+        username or email, here the email typed in capitals.)"""
         user = login_as(make_user())
-        self._log(user, f"Failed login attempt for {user.email}, using identifier hunter2")
-        assert "hunter2" not in client.get("/v1/account/sign-ins", headers=HX).get_data(as_text=True)
+        typed = user.email.upper()
+        self._log(user, f"Failed login attempt for {user.email}, using identifier {typed}")
+        body = client.get("/v1/account/sign-ins", headers=HX).get_data(as_text=True)
+        assert "Failed sign-in attempt" in body
+        assert typed not in body and "using identifier" not in body
 
     def test_other_peoples_activity_is_not_shown(self, client, db_session, login_as):
         other = make_user()
@@ -590,6 +946,54 @@ class TestSignInActivity:
         body = client.get("/v1/account/sign-ins", headers=HX).get_data(as_text=True)
         assert "Password changed" in body
 
+    def test_a_reset_by_link_is_not_called_a_change_whatever_the_username(self, client, db_session,
+                                                                         login_as):
+        """The emailed-link wording ends in the username, which may contain "changed"."""
+        user = login_as(make_user(username=unique("unchanged")))
+        self._log(user, f"Password reset completed for {user.username}", activity_type="password reset")
+        body = client.get("/v1/account/sign-ins", headers=HX).get_data(as_text=True)
+        assert "Password reset by emailed link" in body
+        assert "Password changed" not in body
+
+    def test_a_blocked_account_page_attempt_is_not_called_a_sign_in(self, client, db_session,
+                                                                   login_as, monkeypatch):
+        monkeypatch.setitem(current_app.config, "LOGIN_LOCKOUT_THRESHOLD", 1)
+        user = login_as(make_user())
+        for _ in range(2):          # one wrong guess, then one refused for the lockout
+            client.post("/v1/account/password", headers=HX,
+                        data={"current_password": "Not-my-password-1!", "new_password": NEW_PASSWORD,
+                              "confirm_password": NEW_PASSWORD})
+        body = client.get("/v1/account/sign-ins", headers=HX).get_data(as_text=True)
+        assert "Wrong password entered on the account page" in body
+        assert "Account change blocked after too many failed attempts" in body
+        assert "Sign-in blocked" not in body
+
+    @pytest.mark.parametrize("activity_type, details, label", [
+        ("authentication attempt", "Successful login", "Signed in"),
+        ("authentication attempt", "Failed login attempt for a@example.org, using identifier a",
+         "Failed sign-in attempt"),
+        ("authentication attempt", "Failed login: wrong current password while trying to change their email",
+         "Wrong password entered on the account page"),
+        ("authentication attempt", "Blocked while trying to change their email: too many recent failed attempts",
+         "Account change blocked after too many failed attempts"),
+        ("authentication attempt", "Login blocked: too many recent failed attempts",
+         "Sign-in blocked after too many failed attempts"),
+        ("authentication attempt", "Login refused: account not active", "Sign-in refused"),
+        ("authentication attempt", "something new", "Sign-in attempt"),
+        ("authentication attempt", None, "Sign-in attempt"),
+        ("password reset", "Password changed by someone from their account page", "Password changed"),
+        ("password reset", "Password reset completed for someone", "Password reset by emailed link"),
+        ("logout", "anything", "Signed out"),
+        ("username_changed", "Username changed from a to b", "Username changed"),
+        ("email_change_requested", "Email change requested to a@example.org (confirmation sent)",
+         "Email change requested"),
+        ("email_change_not_sent", "Email change requested to a@example.org (confirmation could not be sent)",
+         "Email change requested (the confirmation email could not be sent)"),
+        ("email_changed", "Email changed from a@example.org to b@example.org", "Email changed"),
+    ])
+    def test_every_kind_of_row_has_its_own_words(self, activity_type, details, label):
+        assert _account_activity_label(UserActivity(activity_type=activity_type, details=details)) == label
+
     def test_empty_history_says_so(self, client, db_session, login_as):
         login_as(make_user())
         body = client.get("/v1/account/sign-ins", headers=HX).get_data(as_text=True)
@@ -597,7 +1001,31 @@ class TestSignInActivity:
 
     def test_only_the_most_recent_are_shown(self, client, db_session, login_as):
         user = login_as(make_user())
-        for index in range(30):
-            self._log(user, "Successful login", ip=f"203.0.113.{index}")
+        start = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
+        for index in range(30):          # 203.0.113.100 is the oldest, .129 the newest
+            self._log(user, "Successful login", ip=f"203.0.113.{100 + index}",
+                      when=start + timedelta(minutes=index))
         body = client.get("/v1/account/sign-ins", headers=HX).get_data(as_text=True)
         assert body.count("Signed in") == 20
+        assert "203.0.113.129" in body and "203.0.113.110" in body
+        assert "203.0.113.109" not in body and "203.0.113.100" not in body
+
+
+class TestAboutHowLong:
+    """The wait a refusal quotes, always rounded UP so "try again in ..." is never early."""
+
+    @pytest.mark.parametrize("delta, text", [
+        (timedelta(hours=23, minutes=59), "about 24 hours"),
+        (timedelta(hours=4), "about 4 hours"),
+        (timedelta(hours=1, seconds=1), "about 2 hours"),
+        (timedelta(hours=1), "about 1 hour"),
+        (timedelta(minutes=46), "about 1 hour"),
+        (timedelta(minutes=45), "about 45 minutes"),
+        (timedelta(minutes=24, seconds=1), "about 25 minutes"),
+        (timedelta(seconds=61), "about 2 minutes"),
+        (timedelta(seconds=60), "about 1 minute"),
+        (timedelta(seconds=1), "about 1 minute"),
+        (timedelta(seconds=-5), "about 1 minute"),
+    ])
+    def test_wording(self, delta, text):
+        assert _about(delta) == text

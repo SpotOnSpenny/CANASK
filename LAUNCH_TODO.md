@@ -71,7 +71,9 @@ blast radius:
       short-lived, auto-rotating credentials with no code change. That removes the highest-value secret
       from disk and is the main reason to consider migrating off Lightsail.
 - [ ] **Blank `BOOTSTRAP_ADMIN_PASSWORD`** in `.env.prod` after the first `prod-up` creates the admin —
-      `init-db` only reads it once, so it doesn't need to persist.
+      `init-db` only reads it once, so it doesn't need to persist. (It also stops acting as soon as
+      any site admin exists, so a bootstrap admin who later changes their email or username in the
+      app can't make it fail or create a second admin.)
 - [ ] *(Optional, if multiple people administer the box)* move secrets into a manager — AWS SSM Parameter
       Store (SecureString) or Secrets Manager fit since you're already on AWS; SOPS-encrypted files or
       Doppler are alternatives. Nice-to-have for a single maintainer, worth it for a team (audit + rotation).
