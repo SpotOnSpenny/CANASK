@@ -2077,7 +2077,6 @@ ACCOUNT_TAB_PARTIALS = {key: partial for key, _, partial in ACCOUNT_TABS}
 # the Sign-in activity tab lists and labels them.
 ACTIVITY_USERNAME_CHANGED = "username_changed"
 ACTIVITY_EMAIL_CHANGE_REQUESTED = "email_change_requested"
-ACTIVITY_EMAIL_CHANGE_NOT_SENT = "email_change_not_sent"   # the confirmation email failed: not counted
 ACTIVITY_EMAIL_CHANGED = "email_changed"
 ACTIVITY_EMAIL_CHANGE_NOTICE = "email_change_notice"       # whether the old address was told
 
@@ -2085,7 +2084,7 @@ ACTIVITY_EMAIL_CHANGE_NOTICE = "email_change_notice"       # whether the old add
 # events. Everything else in UserActivity (group changes, admin actions...) is not for this page.
 ACCOUNT_ACTIVITY_TYPES = ("authentication attempt", "logout", PASSWORD_SET_ACTIVITY,
                           ACTIVITY_USERNAME_CHANGED, ACTIVITY_EMAIL_CHANGE_REQUESTED,
-                          ACTIVITY_EMAIL_CHANGE_NOT_SENT, ACTIVITY_EMAIL_CHANGED)
+                          ACTIVITY_EMAIL_CHANGED)
 ACCOUNT_ACTIVITY_LIMIT = 20
 
 # How _confirm_own_password words its two rows; _account_activity_label reads the same strings.
@@ -2119,7 +2118,6 @@ def _account_activity_label(row):
     return {"logout": "Signed out",
             ACTIVITY_USERNAME_CHANGED: "Username changed",
             ACTIVITY_EMAIL_CHANGE_REQUESTED: "Email change requested",
-            ACTIVITY_EMAIL_CHANGE_NOT_SENT: "Email change requested (the confirmation email could not be sent)",
             ACTIVITY_EMAIL_CHANGED: "Email changed"}.get(row.activity_type, row.activity_type)
 
 def _account_context(tab):
@@ -2263,11 +2261,12 @@ def _username_change_wait(user):
                               current_app.config["USERNAME_CHANGE_WINDOW"])
 
 def _email_change_wait(user):
-    """At most EMAIL_CHANGE_LIMIT email-change requests per EMAIL_CHANGE_WINDOW. A request for
-    an address that already has an account counts like one that sent a link: if it were free,
-    "that one didn't use up my allowance" would reveal that the address is registered. The one
-    request that does not count is one whose confirmation email could not be sent (it is logged
-    as ACTIVITY_EMAIL_CHANGE_NOT_SENT instead), so a mail outage can't use up the allowance."""
+    """At most EMAIL_CHANGE_LIMIT email-change requests per EMAIL_CHANGE_WINDOW. EVERY request
+    that got as far as writing its row counts, whatever became of the email: one for an address
+    that already has an account (nothing sent), and one whose confirmation could not be sent.
+    If either were free, "that one didn't use up my allowance" would tell a signed-in user
+    whether the address is registered -- for the failed send, because only a FREE address ever
+    reaches the mailer, so during a mail outage "it failed" means "nobody has that address"."""
     return _activity_cap_wait(user, ACTIVITY_EMAIL_CHANGE_REQUESTED, current_app.config["EMAIL_CHANGE_LIMIT"],
                               current_app.config["EMAIL_CHANGE_WINDOW"])
 
@@ -2466,26 +2465,22 @@ def account_request_email_change():
         except Exception:
             current_app.logger.exception("Error sending email-change confirmation for user %s", user.id)
             sent = False
-        # Record how it went. A failed send is re-typed so it does not count toward the cap:
-        # an outage must not use up someone's allowance without one message going out.
+        # Record how it went, for the audit trail only. A failed send gets the SAME answer below
+        # and still counts toward the cap, exactly like an address that is already taken: only a
+        # free address ever reaches the mailer, so a distinct "couldn't send" message, or a
+        # request that didn't use up the allowance, would say "nobody has that address" to any
+        # signed-in user whenever mail is down. The message already says what to do if no
+        # link arrives.
         if sent:
             row.details = f"Email change requested to {new_email} (confirmation sent)"
         else:
             current_app.logger.error("Failed to send email-change confirmation for user %s", user.id)
-            row.activity_type = ACTIVITY_EMAIL_CHANGE_NOT_SENT
             row.details = f"Email change requested to {new_email} (confirmation could not be sent)"
         try:
             db.session.commit()
         except SQLAlchemyError:
             db.session.rollback()
             current_app.logger.exception("Error recording the email-change outcome for user %s", user.id)
-        if not sent:
-            # Only a free address ever reaches the send, so this can differ from the answer
-            # below without saying anything about which addresses have accounts... except
-            # during a mail outage, when nobody's link arrives anyway.
-            flash("We couldn't send the confirmation email just now, so nothing has changed. "
-                  "Please try again in a little while.", "danger")
-            return _render_account("info")
 
     flash(f"We've sent a confirmation link to {new_email}. Your email stays {user.email} until "
           f"you open it. If it doesn't arrive, check the address and try again.", "info")

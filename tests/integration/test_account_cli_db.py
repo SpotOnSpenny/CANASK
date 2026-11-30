@@ -102,15 +102,20 @@ class TestClearInvites:
         revoked_id, pending_id = revoked.id, pending.id
         result = self._run(app)
         assert result.exit_code == 0 and "Cleared 1 revoked" in result.output
+        assert celery_stub.revoked == []             # default mode: already revoked when marked
         db_session.expire_all()
         assert db_session.get(Invites, revoked_id) is None
         assert db_session.get(Invites, pending_id) is not None
 
     def test_by_email_clears_whatever_was_never_accepted(self, app, db_session, celery_stub):
         email = f"{unique('retry')}@example.org"
-        ids = [make_invite(email=email, status=status).id for status in ("pending", "expired", "revoked")]
+        ids = [make_invite(email=email, status=status, expiry_task_id=f"task-{status}").id
+               for status in ("pending", "expired", "revoked")]
         result = self._run(app, "--email", email)
+        assert result.exit_code == 0, result.exception
         assert "Cleared 3" in result.output
+        # Their expiry tasks are revoked first, or one would fire later against a missing row.
+        assert sorted(celery_stub.revoked) == ["task-expired", "task-pending", "task-revoked"]
         db_session.expire_all()
         assert Invites.query.filter(Invites.id.in_(ids)).count() == 0
 
@@ -120,7 +125,9 @@ class TestClearInvites:
         stale = make_invite(email=invite.email, status="expired")
         invite_id, stale_id = invite.id, stale.id
         result = self._run(app, "--email", invite.email)
+        assert result.exit_code == 0, result.exception
         assert "Cleared 1" in result.output and "Kept 1" in result.output
+        assert celery_stub.revoked == ["task-1"]     # the cleared one's, not the kept invite's
         db_session.expire_all()
         assert db_session.get(Invites, stale_id) is None
         assert db_session.get(Invites, invite_id) is not None

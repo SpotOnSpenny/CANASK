@@ -242,4 +242,7 @@ def celery_stub(monkeypatch):
     monkeypatch.setattr("data_viz.auth.auth.expire_invite",
                         SimpleNamespace(apply_async=fake_apply_async))
     monkeypatch.setattr("data_viz.auth.auth.AsyncResult", _FakeAsyncResult)
+    # `flask clear-invites --email` revokes expiry tasks too (data_viz/cli.py binds its own name).
+    # Unpatched it talks to the real broker: fine on a machine running Redis, a connection error in CI.
+    monkeypatch.setattr("data_viz.cli.AsyncResult", _FakeAsyncResult)
     return record

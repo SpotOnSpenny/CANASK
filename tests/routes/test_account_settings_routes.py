@@ -436,30 +436,54 @@ class TestRequestEmailChange:
         assert "current password is incorrect" in response.get_data(as_text=True)
         assert ses_outbox == []
 
-    def test_a_failed_send_says_so_and_is_not_counted(self, client, db_session, login_as,
-                                                      monkeypatch):
-        """A mail outage must not tell people a link is on its way, nor use up their allowance
-        for the day without one message going out."""
+    def test_a_failed_send_looks_exactly_like_a_taken_address(self, client, db_session, login_as,
+                                                              monkeypatch):
+        """Only a FREE address ever reaches the mailer. A distinct "couldn't send" message would
+        tell any signed-in user, whenever mail is down, that nobody has that address."""
+        other = make_user()
+        user = login_as(make_user())
+        sent_flash = "We&#39;ve sent a confirmation link to {address}. Your email stays"
+        monkeypatch.setattr("data_viz.auth.auth.send_ses_email", lambda *args: False)
+        fresh = f"{unique('fresh')}@example.org"
+        fresh_body = self._post(client, fresh).get_data(as_text=True)
+        taken_body = self._post(client, other.email).get_data(as_text=True)
+        assert sent_flash.format(address=fresh) in fresh_body
+        assert sent_flash.format(address=other.email) in taken_body
+        assert "couldn" not in fresh_body
+
+    def test_a_failed_send_counts_toward_the_cap_like_any_other(self, client, db_session, login_as,
+                                                                monkeypatch):
+        """...and so would a failed send that didn't use up the allowance."""
         monkeypatch.setattr("data_viz.auth.auth.send_ses_email", lambda *args: False)
         user = login_as(make_user())
-        new = f"{unique('fresh')}@example.org"
-        for _ in range(4):                       # more than the cap of 3
-            body = self._post(client, new).get_data(as_text=True)
-            assert "couldn&#39;t send the confirmation email" in body
-            assert "sent a confirmation link" not in body
-        assert _activity(user, "email_change_requested") == []
-        rows = _activity(user, "email_change_not_sent")
-        assert len(rows) == 4 and "could not be sent" in rows[0].details
+        for _ in range(3):
+            self._post(client, f"{unique('fresh')}@example.org")
+        body = self._post(client, f"{unique('fresh')}@example.org").get_data(as_text=True)
+        assert "asked to change your email 3 times" in body
+        rows = _activity(user, "email_change_requested")
+        assert len(rows) == 3
+        assert all("confirmation could not be sent" in row.details for row in rows)
 
-    def test_a_send_that_blows_up_is_a_failed_send(self, client, db_session, login_as, monkeypatch):
+    def test_a_failed_send_is_not_told_apart_on_the_sign_in_activity_tab(self, client, db_session,
+                                                                       login_as, monkeypatch):
+        monkeypatch.setattr("data_viz.auth.auth.send_ses_email", lambda *args: False)
+        login_as(make_user())
+        self._post(client, f"{unique('fresh')}@example.org")
+        body = client.get("/v1/account/sign-ins", headers=HX).get_data(as_text=True)
+        assert "Email change requested" in body
+        assert "could not be sent" not in body
+
+    def test_a_send_that_blows_up_is_a_failed_send_not_a_server_error(self, client, db_session,
+                                                                      login_as, monkeypatch):
         def explode(*args):
             raise RuntimeError("no route to the mail service")
         monkeypatch.setattr("data_viz.auth.auth.send_ses_email", explode)
         user = login_as(make_user())
         response = self._post(client, f"{unique('fresh')}@example.org")
         assert response.status_code == 200
-        assert "couldn&#39;t send the confirmation email" in response.get_data(as_text=True)
-        assert len(_activity(user, "email_change_not_sent")) == 1
+        assert "sent a confirmation link" in response.get_data(as_text=True)
+        (row,) = _activity(user, "email_change_requested")
+        assert "confirmation could not be sent" in row.details
 
     def test_without_a_public_address_nothing_is_sent_or_counted(self, client, db_session, login_as,
                                                                  ses_outbox, monkeypatch):
@@ -987,8 +1011,8 @@ class TestSignInActivity:
         ("username_changed", "Username changed from a to b", "Username changed"),
         ("email_change_requested", "Email change requested to a@example.org (confirmation sent)",
          "Email change requested"),
-        ("email_change_not_sent", "Email change requested to a@example.org (confirmation could not be sent)",
-         "Email change requested (the confirmation email could not be sent)"),
+        ("email_change_requested", "Email change requested to a@example.org (confirmation could not be sent)",
+         "Email change requested"),
         ("email_changed", "Email changed from a@example.org to b@example.org", "Email changed"),
     ])
     def test_every_kind_of_row_has_its_own_words(self, activity_type, details, label):
