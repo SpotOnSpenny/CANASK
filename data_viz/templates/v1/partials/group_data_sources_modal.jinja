@@ -46,9 +46,11 @@
                 </div>
             </div>
             {% endfor %}
-            {# Second step for a removal (see the script below): shown on the first Save that would
-               detach a source; the next press of the button confirms it. The route refuses a
-               removal that arrives without confirm_remove=1. #}
+            {# Second step for a removal: shown on the first Save that would detach a source; the
+               next press of the button confirms it. The route refuses a removal that arrives
+               without confirm_remove=1. The form's behaviour (holding the first Save, this
+               warning, the "no changes" notice) is initSourceRemovalConfirm in main.js, wired
+               up when htmx loads this modal; tests/js/main.dom.test.js covers it. #}
             <div id="source-remove-warning" class="alert alert-danger d-none mt-3 mb-0" role="alert">
                 <p class="fw-semibold mb-1">Remove from {{ group.name }}?</p>
                 <ul id="source-remove-list" class="mb-2"></ul>
@@ -67,68 +69,3 @@
         <button type="submit" class="btn btn-primary" {% if not source_rows %}disabled{% endif %}>Save Changes</button>
     </div>
 </form>
-
-<script>
-    (function() {
-        const form = document.getElementById('group-sources-form');
-        if (!form) return;
-        const checks = Array.from(form.querySelectorAll('.source-check'));
-        // Initial state so we can block a no-op submit and tell a removal from an addition
-        const initial = {};
-        checks.forEach(function(cb) { initial[cb.value] = cb.checked; });
-
-        const warning = document.getElementById('source-remove-warning');
-        const removeList = document.getElementById('source-remove-list');
-        const submit = form.querySelector('button[type="submit"]');
-        const submitLabel = submit.textContent;
-        let armed = false;   // the removal warning is showing: the next submit is the confirmation
-
-        function disarm() {
-            armed = false;
-            if (warning) warning.classList.add('d-none');
-            submit.textContent = submitLabel;
-            submit.classList.remove('btn-danger');
-            submit.classList.add('btn-primary');
-        }
-        // Any change after the warning appeared is a new decision: ask again.
-        checks.forEach(function(cb) { cb.addEventListener('change', disarm); });
-
-        form.addEventListener('htmx:configRequest', function(event) {
-            const changed = checks.some(function(cb) { return cb.checked !== initial[cb.value]; });
-            if (!changed) {
-                event.preventDefault();
-                const modalBody = form.querySelector('.modal-body');
-                if (!modalBody.querySelector('.no-change-alert')) {
-                    const alert = document.createElement('div');
-                    alert.className = 'alert alert-warning alert-dismissible fade show no-change-alert';
-                    alert.innerHTML = `No changes were made. <button type="button" class="btn-close" data-bs-dismiss="alert"></button>`;
-                    modalBody.insertBefore(alert, modalBody.firstChild);
-                }
-                return;
-            }
-
-            const removing = checks.filter(function(cb) { return initial[cb.value] && !cb.checked && !cb.disabled; });
-            if (!removing.length || !warning) return;   // additions only: nothing to confirm
-            if (!armed) {
-                // First press: hold the request and show what is about to be removed.
-                event.preventDefault();
-                removeList.innerHTML = '';
-                removing.forEach(function(cb) {
-                    const li = document.createElement('li');
-                    li.textContent = cb.dataset.sourceName;   // textContent: names are data
-                    removeList.appendChild(li);
-                });
-                warning.classList.remove('d-none');
-                submit.textContent = removing.length === 1
-                    ? 'Yes, remove it' : 'Yes, remove ' + removing.length + ' data sources';
-                submit.classList.remove('btn-primary');
-                submit.classList.add('btn-danger');
-                armed = true;
-                warning.scrollIntoView({ block: 'nearest' });
-                return;
-            }
-            // Second press: this is the confirmation the route requires.
-            event.detail.parameters['confirm_remove'] = '1';
-        });
-    })();
-</script>

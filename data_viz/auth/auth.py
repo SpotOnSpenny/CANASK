@@ -25,10 +25,12 @@ from data_viz.auth.role_hierarchy import GROUP_ROLES, ROLE_HIERARCHY
 from data_viz.auth.restricted import RestrictedSourceRefusal, blocked_group_ids, uncovered_source_ids
 from data_viz.extensions import limiter
 from data_viz.starting_views import PAGES as STARTING_VIEW_PAGES
+from data_viz.errors import UserFacingError
 from data_viz.email import send_ses_email
 from data_viz.recaptcha import verify_recaptcha
 from data_viz.validation import validate_email, validate_username, validate_text, validate_role, MAX_GROUP_NAME, MAX_GROUP_DESC
 from celery_worker.tasks.invite_jwt_expiry import expire_invite
+from celery_worker.tasks.account_email import send_email_change_confirmation
 
 # Define the auth blueprint for authentication related routes
 auth_blueprint = Blueprint("auth", __name__)
@@ -1967,12 +1969,14 @@ def group_landing(group_id, groups_with_required_role = None):
         changes = set_group_landing(group_id, picks, changed_by = current_user.id)
         if changes:
             flash(f"Starting charts updated for {group.name}: {'; '.join(changes)}.", "success")
-    except ValueError as exc:
+    except UserFacingError as exc:
         # Validation failure (a pick that is not one of landing_candidates for its page):
         # set_group_landing raises before writing anything, and words the message for the
         # user, so flash it and re-render the row unchanged.
         flash(str(exc), "danger")
-    except SQLAlchemyError:
+    except (SQLAlchemyError, ValueError):
+        # A database failure, or a ValueError nobody worded for the user (a bug): the text
+        # goes to the log with its traceback, never to the page.
         db.session.rollback()
         current_app.logger.exception("Error setting starting charts for group %s", group_id)
         flash("Could not update this group's starting charts. Please try again.", "danger")
@@ -1995,9 +1999,9 @@ def landing_choice(scope):
         raw = request.form.get("visual_id", "").strip()
         try:
             opens_on = set_user_landing_choice(current_user, scope, raw or None)
-        except ValueError as exc:
+        except UserFacingError as exc:
             error, status = str(exc), 400
-        except SQLAlchemyError:
+        except (SQLAlchemyError, ValueError):
             db.session.rollback()
             current_app.logger.exception("Error saving landing choice for %s", scope)
             error, status = "Could not save your choice. Please try again.", 500
@@ -2049,9 +2053,9 @@ def starting_view(page):
             return _answer(message = f"Cleared. {label} will open on its usual view.")
         raw = request.form.get("link") if "link" in request.form else request.form.get("query")
         set_user_starting_view(current_user, page, raw or "")
-    except ValueError as exc:
+    except UserFacingError as exc:
         return _answer(str(exc))
-    except SQLAlchemyError:
+    except (SQLAlchemyError, ValueError):
         db.session.rollback()
         current_app.logger.exception("Error saving starting view for %s", page)
         return _answer("Could not save that. Please try again.", status = 500)
@@ -2375,11 +2379,58 @@ def _send_account_email(to_address, subject, html_body, dev_note):
 
 
 def _account_mail_went_out(response):
-    """deduct_when for the site-wide mail ceiling: only a request that actually handed a message
-    to the mailer draws it down (as forgot_password does), so refused requests -- wrong password,
-    the per-account cap, an address already in use -- can't spend the budget shared with
-    password resets."""
+    """deduct_when for the site-wide mail ceiling: only a request that got as far as queueing
+    its email draws it down (as forgot_password only counts completed requests), so refused
+    ones -- a wrong password, the per-account cap -- can't spend the budget shared with password
+    resets. A request for an address that turns out to be taken draws it down too: the web
+    request never learns which it was (see account_request_email_change)."""
     return bool(request_globals.get("account_mail_attempted"))
+
+
+def deliver_email_change_confirmation(activity_id, user_id, new_email):
+    """The worker's half of an email-change request (the send_email_change_confirmation task):
+    if `new_email` is free, mail it the confirmation link; if it belongs to another account,
+    send nothing. Either way the outcome goes into the request's own activity row
+    (`activity_id`) for the audit trail, and is returned.
+
+    Everything that differs between a free address and a taken one happens HERE, off the web
+    request: the lookup, minting the token, and the call to the mail service. That is the point
+    of running it in the background -- done inline, a free address answers a few hundred
+    milliseconds later than a taken one, which tells anyone timing it who has an account."""
+    user = db.session.get(User, user_id)
+    row = db.session.get(UserActivity, activity_id)
+    if user is None or row is None or user.status != User.STATUS_ACTIVE:
+        return "skipped: account or request no longer there"
+    if User.query.filter(func.lower(User.email) == new_email.lower(), User.id != user.id).first():
+        outcome = "address already in use, nothing sent"
+    else:
+        link = (f"{current_app.config.get('PUBLIC_BASE_URL')}/v1/account/confirm-email/"
+                f"{_email_change_token(user, new_email)}")
+        try:
+            sent = _send_account_email(
+                new_email, "Confirm your new CANASK email address",
+                f"""
+                <p>Someone signed in to the CANASK account <strong>{user.username}</strong> asked to
+                change its email address to this one.</p>
+                <p><a href="{link}">Confirm the new email address</a>.</p>
+                <p>Or paste this link into your browser:<br>{link}</p>
+                <p>This link expires in {_format_duration(current_app.config["PASSWORD_RESET_EXPIRY"])}. If you
+                didn't ask for this, ignore this email and nothing will change.</p>
+                """,
+                f"email-change link: {link}")
+        except Exception:
+            current_app.logger.exception("Error sending email-change confirmation for user %s", user.id)
+            sent = False
+        if not sent:
+            current_app.logger.error("Failed to send email-change confirmation for user %s", user.id)
+        outcome = "confirmation sent" if sent else "confirmation could not be sent"
+    row.details = f"Email change requested to {new_email} ({outcome})"
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Error recording the email-change outcome for user %s", user.id)
+    return outcome
 
 
 @auth_blueprint.route("/v1/account/email", methods=["POST"])
@@ -2407,8 +2458,7 @@ def account_request_email_change():
         flash("That is already your email address.", "info")
         return _render_account("info")
     # Without a public address there is no link to send. Say so before anything is counted.
-    base = current_app.config.get("PUBLIC_BASE_URL")
-    if not base:
+    if not current_app.config.get("PUBLIC_BASE_URL"):
         current_app.logger.error("PUBLIC_BASE_URL is not set; cannot build email-change link for %s", user.username)
         flash("Email changes aren't available right now. Please contact a site administrator.", "danger")
         return _render_account("info")
@@ -2423,20 +2473,21 @@ def account_request_email_change():
         flash(f"You've asked to change your email {cap}. You can ask again in {_about(wait)}.", "warning")
         return _render_account("info")
 
-    # An address that belongs to another account gets the SAME answer and no email: saying "that
-    # one is taken" would let any signed-in user test who has an account. (The link would be
-    # refused at confirmation anyway.)
-    taken = User.query.filter(func.lower(User.email) == new_email.lower(), User.id != user.id).first()
-
-    # The row is what the cap counts, so it is committed BEFORE the email goes out: a request
+    # From here on the request does the same thing for every address, and never finds out
+    # whether it is free. An address that belongs to another account must get the SAME answer,
+    # after the same wait, and no email: saying "that one is taken", or answering sooner
+    # because there was no mail to send, would let any signed-in user test who has an account.
+    # The worker makes that call and sends (deliver_email_change_confirmation).
+    #
+    # The row is what the cap counts, so it is committed BEFORE anything is queued: a request
     # that can't be recorded sends nothing, rather than sending mail the cap never hears about.
+    # It counts whatever becomes of the email (see _email_change_wait).
     row = UserActivity(
         user_id = user.id,
         activity_type = ACTIVITY_EMAIL_CHANGE_REQUESTED,
         activity_target_type = "account",
         activity_target_id = user.id,
-        details = (f"Email change requested to {new_email} "
-                   f"({'address already in use, nothing sent' if taken else 'sending confirmation'})"),
+        details = f"Email change requested to {new_email} (queued)",
         ip_address = request.remote_addr)
     db.session.add(row)
     try:
@@ -2447,35 +2498,14 @@ def account_request_email_change():
         flash("We couldn't start that just now. Please try again.", "danger")
         return _render_account("info")
 
-    if not taken:
-        link = f"{base}/v1/account/confirm-email/{_email_change_token(user, new_email)}"
-        request_globals.account_mail_attempted = True
-        try:
-            sent = _send_account_email(
-                new_email, "Confirm your new CANASK email address",
-                f"""
-                <p>Someone signed in to the CANASK account <strong>{user.username}</strong> asked to
-                change its email address to this one.</p>
-                <p><a href="{link}">Confirm the new email address</a>.</p>
-                <p>Or paste this link into your browser:<br>{link}</p>
-                <p>This link expires in {_format_duration(current_app.config["PASSWORD_RESET_EXPIRY"])}. If you
-                didn't ask for this, ignore this email and nothing will change.</p>
-                """,
-                f"email-change link: {link}")
-        except Exception:
-            current_app.logger.exception("Error sending email-change confirmation for user %s", user.id)
-            sent = False
-        # Record how it went, for the audit trail only. A failed send gets the SAME answer below
-        # and still counts toward the cap, exactly like an address that is already taken: only a
-        # free address ever reaches the mailer, so a distinct "couldn't send" message, or a
-        # request that didn't use up the allowance, would say "nobody has that address" to any
-        # signed-in user whenever mail is down. The message already says what to do if no
-        # link arrives.
-        if sent:
-            row.details = f"Email change requested to {new_email} (confirmation sent)"
-        else:
-            current_app.logger.error("Failed to send email-change confirmation for user %s", user.id)
-            row.details = f"Email change requested to {new_email} (confirmation could not be sent)"
+    request_globals.account_mail_attempted = True
+    try:
+        send_email_change_confirmation.apply_async(args = [row.id, user.id, new_email], retry = False)
+    except Exception:
+        # The queue is down. The answer stays the same (the message below already covers "it
+        # didn't arrive"); the audit row says what happened.
+        current_app.logger.exception("Could not queue the email-change confirmation for user %s", user.id)
+        row.details = f"Email change requested to {new_email} (could not be queued, nothing sent)"
         try:
             db.session.commit()
         except SQLAlchemyError:
@@ -2691,15 +2721,15 @@ def set_visibility(visual_id):
     source_id = visual.data_source_id
     try:
         set_visual_visibility(visual_id, request.form.get("visibility", ""), changed_by = current_user.id)
-    except ValueError as exc:
+    except UserFacingError as exc:
         # Validation failure (bad value / drill-hierarchy conflict): set_visual_visibility raises
         # before mutating, so flash (via the HX out-of-band swap) and re-render the section unchanged.
         flash(str(exc), "danger")
-    except Exception as exc:
+    except Exception:
         # A DB/commit failure (e.g. IntegrityError) must not 500 the HTMX partial -- roll back the
         # session, log it, and re-render the section so the toggles reset to their persisted state.
         db.session.rollback()
-        current_app.logger.error(f"Error setting visibility for visual {visual_id}: {exc}")
+        current_app.logger.exception("Error setting visibility for visual %s", visual_id)
         flash("Could not update this visual's visibility. Please try again.", "danger")
     # Re-render the whole section: a change can cascade to descendant rows, not just this one.
     return render_template("v1/partials/visual_visibility_section.jinja",
@@ -2721,15 +2751,15 @@ def bulk_set_visibility(source_id):
         if changed:
             flash(f"{changed} visual{'s' if changed != 1 else ''} set to "
                   f"{request.form.get('visibility')}.", "success")
-    except ValueError as exc:
+    except UserFacingError as exc:
         # Validation failure (bad value): set_source_visibility raises before mutating, so flash
         # (via the HX out-of-band swap) and re-render the section unchanged.
         flash(str(exc), "danger")
-    except Exception as exc:
+    except Exception:
         # A DB/commit failure must not 500 the HTMX partial -- roll back the session, log it, and
         # re-render the section so the toggles reset to their persisted state.
         db.session.rollback()
-        current_app.logger.error(f"Error setting visibility for source {source_id}: {exc}")
+        current_app.logger.exception("Error setting visibility for source %s", source_id)
         flash("Could not update this data source's visibility. Please try again.", "danger")
     return render_template("v1/partials/visual_visibility_section.jinja",
                         source = DataSources.query.get(source_id),
@@ -2755,16 +2785,16 @@ def set_default_visual(visual_id):
     source_id = visual.data_source_id
     try:
         set_province_default_visual(visual_id, changed_by = current_user.id)
-    except ValueError as exc:
+    except UserFacingError as exc:
         # Validation failure (not found / not a root visual / the current default is on a source
         # this admin is outside of): set_province_default_visual raises before mutating, so flash
         # (via the HX out-of-band swap) and re-render the section unchanged.
         flash(str(exc), "danger")
-    except Exception as exc:
+    except Exception:
         # A DB/commit failure must not 500 the HTMX partial -- roll back, log, and re-render so the
         # star resets to its persisted state.
         db.session.rollback()
-        current_app.logger.error(f"Error setting default for visual {visual_id}: {exc}")
+        current_app.logger.exception("Error setting default for visual %s", visual_id)
         flash("Could not update this visual's default status. Please try again.", "danger")
     # The default is one-per-province, but a province's visuals can live in several source sections,
     # so setting one default clears the star in another source's card. Re-render the posted source as

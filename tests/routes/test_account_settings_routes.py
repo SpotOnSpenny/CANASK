@@ -10,7 +10,8 @@ from flask import current_app
 
 from sqlalchemy.exc import IntegrityError, OperationalError
 
-from data_viz.auth.auth import ACCOUNT_TABS, _about, _account_activity_label
+from data_viz.auth.auth import (ACCOUNT_TABS, _about, _account_activity_label,
+                                deliver_email_change_confirmation)
 from data_viz.database import db
 from data_viz.database.models import PasswordResets, User, UserActivity
 
@@ -485,24 +486,113 @@ class TestRequestEmailChange:
         (row,) = _activity(user, "email_change_requested")
         assert "confirmation could not be sent" in row.details
 
+    def test_the_request_only_queues_the_email(self, client, db_session, login_as, ses_outbox,
+                                               account_mail_queue):
+        """The lookup, the token and the call to the mail service all happen on the worker."""
+        account_mail_queue.deliver = False
+        user = login_as(make_user())
+        new = f"{unique('fresh')}@example.org"
+        body = self._post(client, new).get_data(as_text=True)
+        assert ses_outbox == []
+        (row,) = _activity(user, "email_change_requested")
+        assert account_mail_queue.queued == [(row.id, user.id, new)]
+        assert row.details == f"Email change requested to {new} (queued)"
+        assert "sent a confirmation link" in body
+
+    def test_a_taken_address_takes_exactly_the_same_path_through_the_request(
+            self, client, db_session, login_as, ses_outbox, account_mail_queue):
+        """Answering a taken address sooner (no mail to send) would say it is taken. The request
+        queues the same task with the same shape and never learns which kind it was."""
+        account_mail_queue.deliver = False
+        other = make_user()
+        user = login_as(make_user())
+        fresh = f"{unique('fresh')}@example.org"
+        self._post(client, fresh)
+        self._post(client, other.email)
+        rows = sorted(_activity(user, "email_change_requested"), key=lambda row: row.id)
+        assert account_mail_queue.queued == [(rows[0].id, user.id, fresh), (rows[1].id, user.id, other.email)]
+        assert [row.details.rsplit(" (", 1)[1] for row in rows] == ["queued)", "queued)"]
+
+    def test_the_worker_sends_to_a_free_address(self, client, db_session, login_as, ses_outbox,
+                                                account_mail_queue):
+        account_mail_queue.deliver = False
+        user = login_as(make_user())
+        new = f"{unique('fresh')}@example.org"
+        self._post(client, new)
+        (args,) = account_mail_queue.queued
+        assert deliver_email_change_confirmation(*args) == "confirmation sent"
+        (message,) = ses_outbox
+        assert message.to == [new] and "/v1/account/confirm-email/" in message.html
+        assert _activity(user, "email_change_requested")[0].details.endswith("(confirmation sent)")
+
+    def test_the_worker_sends_nothing_to_a_taken_address(self, client, db_session, login_as,
+                                                         ses_outbox, account_mail_queue):
+        account_mail_queue.deliver = False
+        other = make_user()
+        user = login_as(make_user())
+        self._post(client, other.email.upper())          # addresses match ignoring case
+        (args,) = account_mail_queue.queued
+        assert deliver_email_change_confirmation(*args) == "address already in use, nothing sent"
+        assert ses_outbox == []
+
+    def test_the_worker_skips_an_account_that_is_no_longer_active(self, client, db_session,
+                                                                  login_as, ses_outbox,
+                                                                  account_mail_queue):
+        account_mail_queue.deliver = False
+        user = login_as(make_user())
+        self._post(client, f"{unique('fresh')}@example.org")
+        user.status = User.STATUS_DEACTIVATED
+        db.session.flush()
+        (args,) = account_mail_queue.queued
+        assert deliver_email_change_confirmation(*args).startswith("skipped")
+        assert ses_outbox == []
+
+    def test_the_task_is_the_worker_half_and_is_registered(self, client, db_session, app, login_as,
+                                                           ses_outbox, account_mail_queue):
+        """The real task object, run directly (no broker), and listed where the worker looks."""
+        from celery_worker.tasks.account_email import send_email_change_confirmation
+        from data_viz import celery
+        assert "celery_worker.tasks.account_email" in celery.conf.imports
+        account_mail_queue.deliver = False
+        login_as(make_user())
+        new = f"{unique('fresh')}@example.org"
+        self._post(client, new)
+        (args,) = account_mail_queue.queued
+        assert send_email_change_confirmation.apply(args=list(args)).get() == "confirmation sent"
+        assert [message.to for message in ses_outbox] == [[new]]
+
+    def test_a_queue_that_is_down_gets_the_same_answer_and_is_recorded(
+            self, client, db_session, login_as, ses_outbox, account_mail_queue):
+        account_mail_queue.fail = ConnectionError("broker unreachable")
+        user = login_as(make_user())
+        new = f"{unique('fresh')}@example.org"
+        response = self._post(client, new)
+        assert response.status_code == 200
+        assert "sent a confirmation link" in response.get_data(as_text=True)
+        assert ses_outbox == []
+        (row,) = _activity(user, "email_change_requested")
+        assert row.details == f"Email change requested to {new} (could not be queued, nothing sent)"
+
     def test_without_a_public_address_nothing_is_sent_or_counted(self, client, db_session, login_as,
-                                                                 ses_outbox, monkeypatch):
+                                                                 ses_outbox, monkeypatch,
+                                                                 account_mail_queue):
         monkeypatch.setitem(current_app.config, "PUBLIC_BASE_URL", "")
         user = login_as(make_user())
         body = self._post(client, f"{unique('fresh')}@example.org").get_data(as_text=True)
         assert "aren&#39;t available right now" in body
         assert "sent a confirmation link" not in body
-        assert ses_outbox == []
+        assert ses_outbox == [] and account_mail_queue.queued == []
         assert _activity(user, "email_change_requested") == []
 
     def test_a_request_that_cannot_be_recorded_sends_nothing(self, client, db_session, login_as,
-                                                             ses_outbox, monkeypatch):
+                                                             ses_outbox, monkeypatch,
+                                                             account_mail_queue):
         """The row is what the cap counts. Mail the cap never hears about is the thing to avoid."""
         user = login_as(make_user())
         _fail_next_commit(monkeypatch, OperationalError("INSERT", {}, Exception("connection lost")))
         body = self._post(client, f"{unique('fresh')}@example.org").get_data(as_text=True)
         assert "couldn&#39;t start that just now" in body
-        assert ses_outbox == []
+        assert ses_outbox == [] and account_mail_queue.queued == []
 
     def test_wrong_password_sends_nothing(self, client, db_session, login_as, ses_outbox):
         user = login_as(make_user())

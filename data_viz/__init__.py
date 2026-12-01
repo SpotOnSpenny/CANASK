@@ -93,6 +93,13 @@ def invite_history(user, managed_group_ids):
     from data_viz.auth.auth_helpers import invite_history as build   # lazy: auth imports this package
     return build(user, managed_group_ids)
 
+@app.template_global("invite_account")
+def invite_account(invite, managed_group_ids):
+    """Who an accepted invite's account is now, as the signed-in user may see it
+    (invite_row.jinja): see auth_helpers.invite_account."""
+    from data_viz.auth.auth_helpers import invite_account as build   # lazy: auth imports this package
+    return build(invite, managed_group_ids)
+
 @app.after_request
 def add_cache_control_headers(response):
     # Security headers (apply to every response, static included). Defense-in-depth on top of Jinja

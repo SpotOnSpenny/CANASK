@@ -115,18 +115,52 @@ class TestInviteListFollowsTheAccount:
         account_line = _row(self._page(client), f"invite-row-{invite.id}").split("Account:")[1].split("</div>")[0]
         assert "active" not in account_line
 
-    def test_group_manager_still_sees_what_became_of_an_invite_into_their_group(
+    def test_group_manager_follows_the_account_only_while_it_is_in_their_group(
             self, client, db_session, login_as):
-        """Intended: the invite went into a group they manage, so its row keeps saying which
-        account it created, also after that account has left the group (the "All users"
-        directory already shows a manager every active account's username and email)."""
+        """Once the person has left, the row goes back to what the manager sent. What they are
+        called now, the address they moved to and whether the account is still active are no
+        longer the manager's to see."""
         group = make_group()
-        user, invite = make_joined_user(groups=[(group, "Data Viewer")])
+        user, invite = make_joined_user(groups=[(group, "Data Viewer")], username=unique("original"))
+        invited_as = invite.email
+        user.username, user.email = unique("renamed"), f"{unique('moved')}@example.org"
+        user.status = User.STATUS_DEACTIVATED
         UserGroups.query.filter_by(user_id=user.id).delete()
         db_session.flush()
         login_as(make_user(group=group, role="Group Admin"))
         row = _row(self._page(client), f"invite-row-{invite.id}")
-        assert f"Account: {user.username}" in row
+        assert invited_as in row and "Accepted" in row and group.name in row
+        assert "Account:" not in row
+        assert user.username not in row and user.email not in row and "deactivated" not in row
+
+    def test_membership_of_someone_elses_group_does_not_count(self, client, db_session, login_as):
+        mine, theirs = make_group(), make_group()
+        user, invite = make_joined_user(groups=[(mine, "Data Viewer")])
+        UserGroups.query.filter_by(user_id=user.id).delete()
+        add_membership(user, theirs, "Data Viewer")
+        db_session.flush()
+        login_as(make_user(group=mine, role="Group Admin"))
+        assert "Account:" not in _row(self._page(client), f"invite-row-{invite.id}")
+
+    def test_site_admin_keeps_following_an_account_that_left_every_group(self, client, db_session,
+                                                                        login_as):
+        group = make_group()
+        user, invite = make_joined_user(groups=[(group, "Data Viewer")])
+        UserGroups.query.filter_by(user_id=user.id).delete()
+        db_session.flush()
+        login_as(make_user(site_admin=True))
+        assert f"Account: {user.username}" in _row(self._page(client), f"invite-row-{invite.id}")
+
+    def test_the_line_is_there_until_the_account_leaves(self, client, db_session, login_as):
+        """The same manager, the same invite, before and after."""
+        group = make_group()
+        user, invite = make_joined_user(groups=[(group, "Data Viewer")])
+        manager = make_user(group=group, role="Group Admin")
+        login_as(manager)
+        assert f"Account: {user.username}" in _row(self._page(client), f"invite-row-{invite.id}")
+        UserGroups.query.filter_by(user_id=user.id).delete()
+        db_session.flush()
+        assert "Account:" not in _row(self._page(client), f"invite-row-{invite.id}")
 
 
 class TestAnAcceptedInviteStaysOnRecord:

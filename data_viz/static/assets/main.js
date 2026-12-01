@@ -824,8 +824,84 @@ document.addEventListener("submit", (event) => {
   });
 }, true);
 
+// --- "Manage data sources" modal (v1/partials/group_data_sources_modal.jinja) ----------------
+// Removing a data source from a group is two-step. The first Save that would detach one is held
+// here: the modal's warning lists what is about to go and the button becomes the confirmation.
+// The second press sends confirm_remove=1, which the route requires for any removal. Changing
+// a checkbox after the warning appeared is a new decision, so it asks again. A Save with nothing
+// changed is held too, with a notice. Locked (disabled) boxes are never counted as removals:
+// the server keeps those attached whatever is sent.
+function initSourceRemovalConfirm(root) {
+  if (!root || !root.querySelector) return;
+  const form = root.id === "group-sources-form" ? root : root.querySelector("#group-sources-form");
+  if (!form || form.dataset.removalConfirm) return;
+  form.dataset.removalConfirm = "on";
+
+  const checks = Array.from(form.querySelectorAll(".source-check"));
+  // Initial state so we can block a no-op submit and tell a removal from an addition
+  const initial = {};
+  checks.forEach((cb) => { initial[cb.value] = cb.checked; });
+
+  const warning = form.querySelector("#source-remove-warning");
+  const removeList = form.querySelector("#source-remove-list");
+  const submit = form.querySelector('button[type="submit"]');
+  const submitLabel = submit.textContent;
+  let armed = false;   // the removal warning is showing: the next submit is the confirmation
+
+  function disarm() {
+    armed = false;
+    if (warning) warning.classList.add("d-none");
+    submit.textContent = submitLabel;
+    submit.classList.remove("btn-danger");
+    submit.classList.add("btn-primary");
+  }
+  // Any change after the warning appeared is a new decision: ask again.
+  checks.forEach((cb) => cb.addEventListener("change", disarm));
+
+  form.addEventListener("htmx:configRequest", (event) => {
+    const changed = checks.some((cb) => cb.checked !== initial[cb.value]);
+    if (!changed) {
+      event.preventDefault();
+      const modalBody = form.querySelector(".modal-body");
+      if (!modalBody.querySelector(".no-change-alert")) {
+        const alert = document.createElement("div");
+        alert.className = "alert alert-warning alert-dismissible fade show no-change-alert";
+        alert.innerHTML = `No changes were made. <button type="button" class="btn-close" data-bs-dismiss="alert"></button>`;
+        modalBody.insertBefore(alert, modalBody.firstChild);
+      }
+      return;
+    }
+
+    const removing = checks.filter((cb) => initial[cb.value] && !cb.checked && !cb.disabled);
+    if (!removing.length || !warning) return;   // additions only: nothing to confirm
+    if (!armed) {
+      // First press: hold the request and show what is about to be removed.
+      event.preventDefault();
+      removeList.innerHTML = "";
+      removing.forEach((cb) => {
+        const li = document.createElement("li");
+        li.textContent = cb.dataset.sourceName;   // textContent: names are data
+        removeList.appendChild(li);
+      });
+      warning.classList.remove("d-none");
+      submit.textContent = removing.length === 1
+        ? "Yes, remove it" : `Yes, remove ${removing.length} data sources`;
+      submit.classList.remove("btn-primary");
+      submit.classList.add("btn-danger");
+      armed = true;
+      warning.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    // Second press: this is the confirmation the route requires.
+    event.detail.parameters["confirm_remove"] = "1";
+  });
+}
+
 // htmx:load fires for the page itself and for every piece of content swapped in afterwards.
-document.body.addEventListener("htmx:load", (event) => enhancePasswordFields(event.detail.elt));
+document.body.addEventListener("htmx:load", (event) => {
+  enhancePasswordFields(event.detail.elt);
+  initSourceRemovalConfirm(event.detail.elt);
+});
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", () => enhancePasswordFields(document));
 } else {

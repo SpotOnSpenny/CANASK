@@ -18,6 +18,7 @@ from data_viz.auth.role_hierarchy import GROUP_ROLES, ROLE_HIERARCHY
 from data_viz.auth.restricted import (RestrictedSourceRefusal, admin_reaches_group,
                                       admin_reaches_source, blocked_group_ids,
                                       restricted_source_ids, uncovered_source_ids)
+from data_viz.errors import UserFacingError
 from data_viz.provinces import PROVINCE_LABELS
 from data_viz.starting_views import PAGES as STARTING_VIEW_PAGES, clean_view_query
 from data_viz.visual_query import (_visual_has_data, accessible_provinces, displayable_by_province,
@@ -66,6 +67,47 @@ def create_user(email, username, password, invited_by = None, status = User.STAT
     db.session.add(activity)
     db.session.commit()
     return user
+
+def invite_account(invite, managed_group_ids):
+    """Who the account created from an accepted invite is NOW, for the invite's row of the
+    invite list -- {username, signed_up_as, email_now, status}, or None when there is nothing
+    to show (not accepted, the account is gone, or the viewer may not follow it).
+    `managed_group_ids` is None for a site admin, who always sees it.
+
+    A group manager follows the account only while it is still in a group they manage. Once it
+    has left, the row goes back to what the manager sent: the invited address and the groups.
+    What the person is called now, the address they moved to and whether the account is still
+    active are no longer the manager's to see -- the "All users" directory would show them an
+    active account's username and email, but not that it is the person they once invited, and
+    not a deactivated account at all.
+
+    `signed_up_as` / `email_now` are given only when they differ from what is already on the
+    row; `status` only when the account is not active."""
+    account = invite.accepted_user if invite.status == "accepted" else None
+    if account is None:
+        return None
+    if managed_group_ids is not None:
+        still_theirs = bool(managed_group_ids) and UserGroups.query.filter(
+            UserGroups.user_id == account.id,
+            UserGroups.group_id.in_(list(managed_group_ids))).first() is not None
+        if not still_theirs:
+            return None
+    return {
+        "username": account.username,
+        "signed_up_as": (invite.accepted_username
+                         if invite.accepted_username and invite.accepted_username != account.username else None),
+        "email_now": account.email if account.email.lower() != invite.email.lower() else None,
+        "status": account.status if account.status != User.STATUS_ACTIVE else None,
+    }
+
+def _assign_group_failure(doing, error):
+    """What assign_group flashes when it fails. The reason is given only when it is one of its
+    own refusals (UserFacingError); the text of any other exception -- a database error, an
+    attribute error -- is for the log, not for the person looking at the page."""
+    if isinstance(error, UserFacingError):
+        return f"An error occurred while {doing} group access: {error}"
+    current_app.logger.error("assign_group failed while %s group access", doing, exc_info = error)
+    return f"An error occurred while {doing} group access. Please try again."
 
 def create_group(name, created_by, description = None):
     group = Groups(
@@ -134,7 +176,7 @@ def assign_group(user_id, group_id, role, assigned_by = None, remove = False, ac
 
     try:
         if remove and not existing_membership:
-            raise ValueError("User does not belong to the specified group. Unable to remove non-existent membership.")
+            raise UserFacingError("User does not belong to the specified group. Unable to remove non-existent membership.")
         if remove and existing_membership:
             db.session.delete(existing_membership)
             db.session.commit()
@@ -157,12 +199,12 @@ def assign_group(user_id, group_id, role, assigned_by = None, remove = False, ac
     except Exception as e:
         print(f"Error in assign_group: {e}")
         if has_request_context():
-            flash(f"An error occurred while removing group access: {str(e)}", "danger")
+            flash(_assign_group_failure("removing", e), "danger")
         raise e
 
     try:
         if not remove and existing_membership and existing_membership.role == role:
-            raise ValueError("User already has the specified role in this group.")
+            raise UserFacingError("User already has the specified role in this group.")
 
         if existing_membership and not remove:
             existing_membership.role = role
@@ -192,7 +234,7 @@ def assign_group(user_id, group_id, role, assigned_by = None, remove = False, ac
     except Exception as e:
         print(f"Error in assign_group: {e}")
         if has_request_context():
-            flash(f"An error occurred while assigning group access: {str(e)}", "danger")
+            flash(_assign_group_failure("assigning", e), "danger")
         raise e
     
     db.session.add(activity)
@@ -709,20 +751,20 @@ def set_visual_visibility(visual_id, visibility, changed_by = None):
     source (can_manage_source).
 
     A visual can't be made more visible than its ancestors (it would be unreachable) -> raises
-    ValueError. Lowering a visual cascades down: descendants more open than the new level are clamped
+    UserFacingError. Lowering a visual cascades down: descendants more open than the new level are clamped
     to it so none dangle as visible-but-unreachable. Logs a UserActivity row per changed visual and
     returns the new visibility."""
     if visibility not in VISUAL_VISIBILITY:
-        raise ValueError(f"Invalid visibility '{visibility}'.")
+        raise UserFacingError(f"Invalid visibility '{visibility}'.")
     visual = Visuals.query.get(visual_id)
     if not visual:
-        raise ValueError("Visual not found.")
+        raise UserFacingError("Visual not found.")
     new_rank = VISIBILITY_RANK[visibility]
 
     # Guard: a child can't be more open than any ancestor in its drill chain.
     for ancestor in _chain_ancestors(visual):
         if VISIBILITY_RANK[ancestor.visibility] < new_rank:
-            raise ValueError(
+            raise UserFacingError(
                 f'"{_label(visual)}" can\'t be more visible than its access point '
                 f'"{_label(ancestor)}" ({ancestor.visibility}). Raise "{_label(ancestor)}" first.')
 
@@ -764,10 +806,10 @@ def set_source_visibility(source_id, visibility, changed_by = None):
     stays bounded regardless of how many visuals the source has). Returns the number of visuals that
     changed (0 for a no-op, which neither commits nor logs)."""
     if visibility not in VISUAL_VISIBILITY:
-        raise ValueError(f"Invalid visibility '{visibility}'.")
+        raise UserFacingError(f"Invalid visibility '{visibility}'.")
     source = DataSources.query.get(source_id)
     if not source:
-        raise ValueError("Data source not found.")
+        raise UserFacingError("Data source not found.")
 
     visuals = Visuals.query.filter_by(data_source_id = source_id).all()
     changed = [v for v in visuals if v.visibility != visibility]
@@ -781,13 +823,13 @@ def set_source_visibility(source_id, visibility, changed_by = None):
     for visual in changed:
         for ancestor in _chain_ancestors(visual):
             if ancestor.data_source_id != source_id and VISIBILITY_RANK[ancestor.visibility] < new_rank:
-                raise ValueError(
+                raise UserFacingError(
                     f'"{_label(visual)}" can\'t be more visible than its access point '
                     f'"{_label(ancestor)}" ({ancestor.visibility}), which belongs to another data '
                     f'source. Raise "{_label(ancestor)}" first.')
         for descendant in _chain_descendants(visual):
             if descendant.data_source_id != source_id and VISIBILITY_RANK[descendant.visibility] > new_rank:
-                raise ValueError(
+                raise UserFacingError(
                     f'Setting "{_label(visual)}" to {visibility} would leave its drill-down '
                     f'"{_label(descendant)}" ({descendant.visibility}), which belongs to another '
                     f'data source, more visible than its access point. Lower '
@@ -827,15 +869,15 @@ def set_province_default_visual(visual_id, changed_by = None):
 
     The cross-source clear is why this is a site-admin setting: a Data Owner sees only their own
     sources, so one moving the default would take the page off another owner's visual unseen.
-    One case is refused even for a site admin (ValueError, nothing changed): the province's
+    One case is refused even for a site admin (UserFacingError, nothing changed): the province's
     current default sits on a restricted
     source the actor is not covered for -- they can neither see nor manage that visual, so they
     may not decide the page stops opening on it."""
     visual = Visuals.query.get(visual_id)
     if not visual:
-        raise ValueError("Visual not found.")
+        raise UserFacingError("Visual not found.")
     if visual.level not in (None, "1"):
-        raise ValueError(f'"{_label(visual)}" is a drill-down and can\'t be the page default. '
+        raise UserFacingError(f'"{_label(visual)}" is a drill-down and can\'t be the page default. '
                          "Only top-level visuals can be the landing visual.")
 
     changer = User.query.get(changed_by) if changed_by else None
@@ -844,7 +886,7 @@ def set_province_default_visual(visual_id, changed_by = None):
     if changer is not None and others:
         uncovered = uncovered_source_ids(changer)
         if any(other.data_source_id in uncovered for other in others):
-            raise ValueError("You can't change this page's default. It is currently set to a visual "
+            raise UserFacingError("You can't change this page's default. It is currently set to a visual "
                              "covered by a data sharing agreement you aren't part of.")
 
     new_state = not visual.is_default   # toggle
@@ -978,7 +1020,7 @@ def set_group_landing(group_id, picks, changed_by = None):
     no-op)."""
     group = db.session.get(Groups, group_id)
     if not group:
-        raise ValueError("Group not found.")
+        raise UserFacingError("Group not found.")
     existing = {row.province: row for row in GroupLandingVisuals.query.filter_by(group_id = group_id).all()}
 
     wanted = {}   # province -> Visuals row (None = clear), only where something changes
@@ -995,7 +1037,7 @@ def set_group_landing(group_id, picks, changed_by = None):
         # is a query per visual, so a one-scope save must not sweep every province).
         visual = next((c for c in landing_candidates(group_id, province) if c.id == visual_id), None)
         if visual is None:
-            raise ValueError(f"That can't be {group.name}'s starting chart for "
+            raise UserFacingError(f"That can't be {group.name}'s starting chart for "
                              f"{landing_scope_label(province)} because the group doesn't have access to it.")
         wanted[province] = visual
 
@@ -1082,11 +1124,11 @@ def user_starting_charts(user, provinces = None):
 def set_user_landing_choice(user, province, visual_id):
     """Set `user`'s own starting chart for `province` to `visual_id`, or clear it with None (the
     page goes back to their group's pick / the site default). The visual must be a top-level one
-    they can see on that page, otherwise ValueError and nothing is written; so is a `province`
+    they can see on that page, otherwise UserFacingError and nothing is written; so is a `province`
     that has no page of its own (_page_scopes), cleared or set. Clearing also removes a stored
     choice they can no longer see. Returns the name of the visual the page now opens on for them."""
     if province not in _page_scopes():
-        raise ValueError("That page doesn't have a starting chart.")
+        raise UserFacingError("That page doesn't have a starting chart.")
     allowed = displayable_visuals(user, province)
     choice = UserLandingChoices.query.filter_by(user_id = user.id, province = province).first()
 
@@ -1100,10 +1142,10 @@ def set_user_landing_choice(user, province, visual_id):
         try:
             visual_id = int(visual_id)
         except (TypeError, ValueError):
-            raise ValueError("That isn't a chart you can start this page on.")
+            raise UserFacingError("That isn't a chart you can start this page on.")
         visual = next((v for v in allowed if v.id == visual_id and v.level == "1"), None)
         if visual is None:
-            raise ValueError("That isn't a chart you can start this page on.")
+            raise UserFacingError("That isn't a chart you can start this page on.")
         if choice is None:
             db.session.add(UserLandingChoices(user_id = user.id, province = province, visual_id = visual.id))
         elif choice.visual_id != visual.id:
@@ -1156,7 +1198,7 @@ def user_starting_views(user):
 
 def set_user_starting_view(user, page, raw):
     """Save `raw` (the page's query string, or a pasted link to it) as `user`'s starting view for
-    `page`, or clear it with None. Raises ValueError (message fit to show) when it carries nothing
+    `page`, or clear it with None. Raises UserFacingError when it carries nothing
     the page recognises -- see clean_view_query. The caller checks can_open_view_page. Returns
     the stored query string ("" after a clear)."""
     row = UserStartingViews.query.filter_by(user_id = user.id, page = page).first()

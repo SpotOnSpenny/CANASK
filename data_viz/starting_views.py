@@ -9,6 +9,8 @@
 
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+from data_viz.errors import UserFacingError
+
 # page key -> label, path, the settings its deep link may carry -- exact `keys`, plus any key
 # starting with one of `prefixes` (the DAS Explorer's per-column filters are f_<field>) -- and who
 # may open the page, read by auth_helpers.can_open_view_page: `gate_scope` is a Visuals scope the
@@ -42,8 +44,8 @@ def clean_view_query(page, raw):
     """Reduce `raw` -- a query string ("a=b&c=d", with or without the leading "?") or a link to
     the page (absolute, scheme-less or site-relative) -- to `page`'s recognised settings, as a
     canonical query string. Order and repeated keys are kept (a multi-value filter repeats its
-    key); a link's "#fragment" is dropped. Raises ValueError with a message fit to show the user
-    when the page is unknown, `raw` is empty, the link is for a different page, nothing
+    key); a link's "#fragment" is dropped. Raises UserFacingError (a ValueError whose message is
+    fit to show the user) when the page is unknown, `raw` is empty, the link is for a different page, nothing
     recognised is left, a kept setting contains control characters, or it is too long.
 
     The result is stored, handed back to the page's own script as settings, appended to the
@@ -52,10 +54,10 @@ def clean_view_query(page, raw):
     everything else that is not a recognised setting."""
     spec = PAGES.get(page)
     if spec is None:
-        raise ValueError("That page doesn't have a starting view.")
+        raise UserFacingError("That page doesn't have a starting view.")
     raw = (raw or "").strip()
     if not raw:
-        raise ValueError("There is nothing to save yet.")
+        raise UserFacingError("There is nothing to save yet.")
     # A pasted link may end in "#section". It is not part of the query: left on, it would be
     # stored inside the last setting's value ("ds=id_all%23top").
     raw = raw.split("#", 1)[0]
@@ -70,7 +72,7 @@ def clean_view_query(page, raw):
         else:
             path = urlsplit("//" + head).path     # "host/path" with no scheme
         if path.rstrip("/") != spec["path"]:
-            raise ValueError(f"That link isn't for the {spec['label']} page.")
+            raise UserFacingError(f"That link isn't for the {spec['label']} page.")
         query = tail
     elif question:
         query = tail
@@ -79,7 +81,7 @@ def clean_view_query(page, raw):
         # scheme, host or path). Values may well contain slashes or colons.
         query = raw
     else:
-        raise ValueError(f"That link doesn't carry any {spec['label']} settings.")
+        raise UserFacingError(f"That link doesn't carry any {spec['label']} settings.")
 
     kept = []
     for key, value in parse_qsl(query, keep_blank_values=False):
@@ -87,13 +89,13 @@ def clean_view_query(page, raw):
                                                for p in spec["prefixes"]):
             continue
         if len(key) > 80 or len(value) > MAX_VALUE:
-            raise ValueError("That link is too long to save.")
+            raise UserFacingError("That link is too long to save.")
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in key + value):
-            raise ValueError("That link contains characters that can't be saved.")
+            raise UserFacingError("That link contains characters that can't be saved.")
         kept.append((key, value))
     if not kept:
-        raise ValueError(f"That link doesn't carry any {spec['label']} settings.")
+        raise UserFacingError(f"That link doesn't carry any {spec['label']} settings.")
     cleaned = urlencode(kept)
     if len(cleaned) > MAX_QUERY:
-        raise ValueError("That link is too long to save.")
+        raise UserFacingError("That link is too long to save.")
     return cleaned

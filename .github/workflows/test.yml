@@ -45,6 +45,16 @@ jobs:
       - name: Install dependencies
         run: pip install -r app_requirements/requirements.test.txt
 
+      # The JavaScript unit tests (tests/js) run inside the pytest suite
+      # (tests/unit/test_js_units.py); the DOM ones need jsdom, package.json's one dev dependency.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install JavaScript test tooling
+        run: npm ci --no-audit --no-fund
+
       - name: Run test suite
         run: |
           set -o pipefail

@@ -218,6 +218,29 @@ def ses_outbox(monkeypatch):
     return sent
 
 
+@pytest.fixture(autouse=True)
+def account_mail_queue(monkeypatch):
+    """The email-change request queues its confirmation email on the Celery worker
+    (auth.send_email_change_confirmation). Autouse, so no test reaches for a real broker: the
+    queue is replaced with one that records what was queued (`.queued`, a list of the task's
+    args) and, unless a test sets `.deliver = False`, runs the worker's half on the spot --
+    which is what lets a test post the form and then read the email in ses_outbox."""
+    record = SimpleNamespace(queued=[], deliver=True, fail=None)
+
+    def apply_async(args=None, **_options):
+        if record.fail is not None:
+            raise record.fail
+        record.queued.append(tuple(args))
+        if record.deliver:
+            from data_viz.auth.auth import deliver_email_change_confirmation
+            deliver_email_change_confirmation(*args)
+        return SimpleNamespace(id=f"fake-mail-task-{len(record.queued)}")
+
+    monkeypatch.setattr("data_viz.auth.auth.send_email_change_confirmation",
+                        SimpleNamespace(apply_async=apply_async))
+    return record
+
+
 @pytest.fixture()
 def celery_stub(monkeypatch):
     """Stub invite-expiry scheduling and revocation.
