@@ -16,7 +16,7 @@ def init_celery(app: Flask) -> Celery:
         broker_url = os.environ.get("CELERY_BROKER_URL"),
         result_backend = os.environ.get("CELERY_RESULT_BACKEND"),
         broker_transport_options = {"visibility_timeout": invite_expiry_seconds + 3600},
-        imports=["celery_worker.tasks.invite_jwt_expiry"]
+        imports=["celery_worker.tasks.invite_jwt_expiry", "celery_worker.tasks.account_email"]
     )
 
     class ContextTask(celery.Task):

@@ -27,6 +27,13 @@ test:
 test-fast:
 	$(TESTC) run --rm --no-deps test pytest tests/unit -v
 
+# The JavaScript unit tests (tests/js, node's built-in runner; needs node 20+ on the host -- the
+# test image has no node). The *.dom.test.js files use jsdom, installed on first run from
+# package-lock.json. CI runs the same files through tests/unit/test_js_units.py after `npm ci`.
+test-js:
+	@test -d node_modules/jsdom || npm ci --no-audit --no-fund
+	node --test tests/js/*.test.js
+
 # Full suite with a line-by-line coverage report.
 test-cov:
 	$(TESTC) run --rm test pytest -v --cov=data_viz --cov-report=term-missing

@@ -1,0 +1,14 @@
+{
+  "name": "canask-js-tests",
+  "private": true,
+  "description": "Tooling for the JavaScript unit tests in tests/js only. The app itself has no Node build step: its scripts are vendored and bundled by Flask-Assets.",
+  "scripts": {
+    "test": "node --test tests/js/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}

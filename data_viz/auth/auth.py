@@ -1,30 +1,37 @@
 # Standard library imports
 from functools import wraps
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 
 # External imports
-from flask import Blueprint, request, render_template, flash, current_app, redirect, url_for, session, make_response
+from flask import Blueprint, request, render_template, flash, current_app, redirect, url_for, session, make_response, jsonify
+from flask import g as request_globals
 from bcrypt import checkpw, gensalt, hashpw
 import jwt
 from flask_login import login_user, current_user, logout_user
 from flask_wtf.csrf import generate_csrf
+from markupsafe import escape
 from celery.result import AsyncResult
-from sqlalchemy import or_, and_, func
+from sqlalchemy import or_, and_, func, DateTime, cast as sql_cast, literal as sql_literal
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import joinedload, selectinload
 
 
 # Internal imports
 from data_viz.auth import login_manager
 from data_viz.database import db
 from data_viz.database.models import User, Invites, Groups, UserGroups, UserActivity, InviteGroups, DataSources, GroupDataSources, Visuals, GroupVisuals, PasswordResets
-from data_viz.auth.auth_helpers import get_user_groups, get_assignable_roles, validate_password, create_user, create_group, assign_group, assign_site_admin, get_manageable_users, get_directory_users, get_user_memberships_in_groups, get_manageable_groups, set_group_data_sources, owned_data_sources, can_manage_source, teams_for_source, visuals_for_source, set_group_visuals, set_visual_visibility, set_source_visibility, set_province_default_visual, visibility_rows_for_source, is_last_active_site_admin, site_admin_key_is_set, check_site_admin_key, deactivate_user, set_user_password
+from data_viz.auth.auth_helpers import get_user_groups, get_assignable_roles, validate_password, create_user, create_group, assign_group, assign_site_admin, get_manageable_users, get_directory_users, get_user_memberships_in_groups, get_manageable_groups, set_group_data_sources, owned_data_sources, can_manage_source, teams_for_source, visuals_for_source, set_group_visuals, set_visual_visibility, set_source_visibility, set_province_default_visual, visibility_rows_for_source, landing_scopes_for, set_group_landing, set_user_landing_choice, user_starting_charts, landing_scope_label, can_open_view_page, set_user_starting_view, user_starting_views, is_last_active_site_admin, site_admin_key_is_set, check_site_admin_key, deactivate_user, set_user_password, supersede_password_resets, PASSWORD_SET_ACTIVITY, PASSWORD_CHANGED_PREFIX
 from data_viz.auth.role_hierarchy import GROUP_ROLES, ROLE_HIERARCHY
 from data_viz.auth.restricted import RestrictedSourceRefusal, blocked_group_ids, uncovered_source_ids
 from data_viz.extensions import limiter
+from data_viz.starting_views import PAGES as STARTING_VIEW_PAGES
+from data_viz.errors import UserFacingError
 from data_viz.email import send_ses_email
 from data_viz.recaptcha import verify_recaptcha
 from data_viz.validation import validate_email, validate_username, validate_text, validate_role, MAX_GROUP_NAME, MAX_GROUP_DESC
 from celery_worker.tasks.invite_jwt_expiry import expire_invite
+from celery_worker.tasks.account_email import send_email_change_confirmation
 
 # Define the auth blueprint for authentication related routes
 auth_blueprint = Blueprint("auth", __name__)
@@ -32,6 +39,19 @@ auth_blueprint = Blueprint("auth", __name__)
 # A fixed bcrypt hash compared against when no user matches, so a missing identifier costs the same
 # ~bcrypt time as a wrong password -- closes the login timing side-channel that leaks valid usernames.
 _DUMMY_PASSWORD_HASH = hashpw(b"password-does-not-matter", gensalt())
+
+
+BCRYPT_MAX_BYTES = 72
+
+def _password_matches(candidate, password_hash):
+    """Whether `candidate` is the password behind `password_hash`. The pinned bcrypt raises
+    ValueError for input over 72 bytes instead of truncating it, and no stored password is that
+    long (validate_password refuses one), so over-long input is simply a wrong password -- not
+    an unhandled 500 with no failed-attempt row."""
+    raw = (candidate or "").encode("utf-8")
+    if len(raw) > BCRYPT_MAX_BYTES:
+        return False
+    return checkpw(raw, password_hash.encode("utf-8"))
 
 
 def recent_login_failures(user_id, ip_address=None):
@@ -54,7 +74,7 @@ def recent_login_failures(user_id, ip_address=None):
         or_(
             and_(UserActivity.activity_type == "authentication attempt",
                  UserActivity.details == "Successful login"),
-            UserActivity.activity_type == "password reset",
+            UserActivity.activity_type == PASSWORD_SET_ACTIVITY,
         ),
     ).order_by(UserActivity.timestamp.desc()).first())
     if last_success:
@@ -812,15 +832,19 @@ def invite_user(groups_with_required_role = None):
 @require_auth
 @require_role("Group Admin", group_id_source = "all_groups", action = "manage_invites")
 def invite_management(groups_with_required_role = None):
+    # Loaded with the invites: what every row reads (who sent it, its groups, and for an accepted
+    # one the account it created), instead of a lazy load each per row.
+    listing = Invites.query.options(joinedload(Invites.sent_by_user), joinedload(Invites.accepted_user),
+                                    selectinload(Invites.invite_groups).joinedload(InviteGroups.group))
     if current_user.site_admin:
-        invites = Invites.query.all()
+        invites = listing.all()
         managed_group_ids = None  # None means show all
     else:
         managed_group_ids = list(groups_with_required_role.keys())
         invite_ids = db.session.query(InviteGroups.invite_id).filter(
             InviteGroups.group_id.in_(managed_group_ids)
         ).subquery()
-        invites = Invites.query.filter(
+        invites = listing.filter(
             Invites.id.in_(invite_ids),
             Invites.status != "revoked"
         ).all()
@@ -845,6 +869,19 @@ def invite_management(groups_with_required_role = None):
 @require_role("Group Admin", group_id_source="invite", action="revoke that invite")
 def revoke_invite(invite_id, groups_with_required_role=None):
     invite = Invites.query.get(invite_id)
+    # The decorator only checks this for non-site-admins; a site admin can reach here with a bad id.
+    if invite is None:
+        flash("Invite not found.", "danger")
+        return "", 200, {"HX-Reswap": "none"}
+    # Only an invite that can still be used (or renewed) can be revoked. An accepted one is the
+    # record of how an account came to exist (Invites.accepted_user_id): revoking it, or stripping
+    # its groups, would rewrite that history. The row offers no Revoke for these; this is the
+    # same rule for a hand-built request.
+    if invite.status not in ("pending", "expired"):
+        flash("This invite has already been accepted, so it can't be revoked. It stays as the "
+              "record of how that account was created." if invite.status == "accepted"
+              else "This invite can't be revoked.", "warning")
+        return "", 200, {"HX-Reswap": "none"}
 
     # Completely revoke the invite if the site admin says to
     if current_user.site_admin:
@@ -1807,23 +1844,38 @@ def group_data_sources(group_id, groups_with_required_role = None):
     # they can't pick it) but locked, and never attachable below.
     locked_ids = uncovered_source_ids(current_user)
 
+    # A non-site-admin may only attach sources they already own; otherwise a Data Owner could
+    # create a group (auto-owning it), attach every source, and thereby self-grant management of
+    # all sources -- letting them flip any private or group-level visual to public. Sources already on the
+    # group that the caller can't manage are preserved so a reconcile doesn't detach them.
+    # A site admin may attach anything except a restricted source they are not covered for
+    # (attaching it to a group of their choosing would be self-granting the agreement).
+    if current_user.site_admin:
+        attachable_ids = {s.id for s in all_sources} - locked_ids
+    else:
+        attachable_ids = {s.id for s in owned_data_sources(current_user)} - locked_ids
+
     if request.method == "GET":
-        source_rows = [{"source": s, "checked": s.id in current_ids, "locked": s.id in locked_ids}
-                       for s in all_sources]
+        # A site admin sees the whole catalogue (an uncovered restricted source shown locked, so
+        # they can see why they can't pick it). Anyone else sees only what they may hand out --
+        # the sources they own -- plus whatever is already on the group, locked if it isn't
+        # theirs to change. The rest of the catalogue is left out: a live checkbox reads as "you
+        # can attach this", and the POST below refuses a source the actor doesn't own.
+        source_rows = []
+        for s in all_sources:
+            if not current_user.site_admin and s.id not in attachable_ids and s.id not in current_ids:
+                continue
+            if s.id in attachable_ids:
+                locked = None
+            elif s.id in locked_ids:
+                locked = "agreement"
+            else:
+                locked = "not_yours"
+            source_rows.append({"source": s, "checked": s.id in current_ids, "locked": locked})
         return render_template("v1/partials/group_data_sources_modal.jinja",
                             group = group, source_rows = source_rows)
 
     if request.method == "POST":
-        # A non-site-admin may only attach sources they already own; otherwise a Data Owner could
-        # create a group (auto-owning it), attach every source, and thereby self-grant management of
-        # all sources -- letting them flip any private or group-level visual to public. Sources already on the
-        # group that the caller can't manage are preserved so a reconcile doesn't detach them.
-        # A site admin may attach anything except a restricted source they are not covered for
-        # (attaching it to a group of their choosing would be self-granting the agreement).
-        if current_user.site_admin:
-            attachable_ids = {s.id for s in all_sources} - locked_ids
-        else:
-            attachable_ids = {s.id for s in owned_data_sources(current_user)} - locked_ids
         submitted = set(current_ids - attachable_ids)
         for raw in request.form.getlist("source_ids"):
             try:
@@ -1833,6 +1885,17 @@ def group_data_sources(group_id, groups_with_required_role = None):
             if sid in attachable_ids:
                 submitted.add(sid)
         submitted = list(submitted)
+
+        # Removing a source is a two-step action. It takes the group's access to the source's
+        # non-public visuals, clears its visual grants and starting charts (re-attaching brings
+        # none of them back), and a Data Owner who owns the source only through this group
+        # cannot attach it again. The modal asks first and sends confirm_remove=1 on the second
+        # press; anything else that would detach (a stale page, a hand-built request) applies
+        # NOTHING -- not even the additions in the same save, so a refused save is never half-done.
+        if (current_ids - set(submitted)) and request.form.get("confirm_remove") != "1":
+            flash("Nothing was changed. Removing a data source needs confirming: open "
+                  "\"Manage data sources\" again, save, then confirm the removal.", "warning")
+            return _render_group_row(group)
 
         changes = set_group_data_sources(group_id, submitted, changed_by = current_user.id)
         if changes:
@@ -1847,6 +1910,736 @@ def group_data_sources(group_id, groups_with_required_role = None):
                             data_sources = group_sources,
                             source_count = len(group_sources),
                             blocked_group_ids = _admin_blocked_group_ids())
+
+
+# --------------------------------------------------------------------------------------- #
+# Starting charts: the visual a group's members open each province page on. Set per group by its
+# Data Owners (it changes nothing for anyone outside the group). Any user can also set their own
+# for a page, from the charts they can see (the account page, below), which beats their group's.
+# Read side: visual_query.landing_for.
+# --------------------------------------------------------------------------------------- #
+
+LANDING_FIELD_PREFIX = "landing__"   # form field "landing__<scope>" -> a visual id, or "" = site default
+
+def _render_group_row(group):
+    """The Group Management row for `group`, as the group-scoped modals swap it back in."""
+    source_ids = {gds.data_source_id for gds in GroupDataSources.query.filter_by(group_id = group.id).all()}
+    group_sources = (DataSources.query.filter(DataSources.id.in_(source_ids))
+                     .order_by(DataSources.name).all()) if source_ids else []
+    return render_template("v1/partials/group_row.jinja",
+                        group = group,
+                        data_sources = group_sources,
+                        source_count = len(group_sources),
+                        blocked_group_ids = _admin_blocked_group_ids())
+
+
+@auth_blueprint.route("/v1/groups/<int:group_id>/landing", methods=["GET", "POST"])
+@require_auth
+@require_role("Data Owner", group_id_source = "url", action = "set a group's starting charts")
+def group_landing(group_id, groups_with_required_role = None):
+    # A group holding a restricted source this site admin is outside of never gets here:
+    # require_role refuses a blocked group for every group-scoped ("url") route.
+    group = Groups.query.get(group_id)
+    if not group:
+        flash("Group not found.", "danger")
+        return redirect(url_for("auth.group_management"))
+
+    if request.method == "GET":
+        scopes = landing_scopes_for(group_id)
+        source_names = dict(DataSources.query.with_entities(DataSources.id, DataSources.name).all())
+        for scope in scopes:
+            # Candidates grouped by data source, for the <optgroup>s (first-appearance order).
+            by_source = {}
+            for visual in scope["candidates"]:
+                by_source.setdefault(source_names.get(visual.data_source_id, "Other"), []).append(visual)
+            scope["by_source"] = list(by_source.items())
+        return render_template("v1/partials/group_landing_modal.jinja", group = group,
+                            scopes = scopes, field_prefix = LANDING_FIELD_PREFIX)
+
+    picks = {}
+    for field, raw in request.form.items():
+        if not field.startswith(LANDING_FIELD_PREFIX):
+            continue
+        raw = raw.strip()
+        # isascii() too: str.isdigit() is true for characters such as "\u00b2" that int() rejects.
+        if raw and not (raw.isascii() and raw.isdigit()):
+            flash("That isn't a chart this group can use.", "danger")
+            return _render_group_row(group)
+        picks[field[len(LANDING_FIELD_PREFIX):]] = int(raw) if raw else None
+    try:
+        changes = set_group_landing(group_id, picks, changed_by = current_user.id)
+        if changes:
+            flash(f"Starting charts updated for {group.name}: {'; '.join(changes)}.", "success")
+    except UserFacingError as exc:
+        # Validation failure (a pick that is not one of landing_candidates for its page):
+        # set_group_landing raises before writing anything, and words the message for the
+        # user, so flash it and re-render the row unchanged.
+        flash(str(exc), "danger")
+    except (SQLAlchemyError, ValueError):
+        # A database failure, or a ValueError nobody worded for the user (a bug): the text
+        # goes to the log with its traceback, never to the page.
+        db.session.rollback()
+        current_app.logger.exception("Error setting starting charts for group %s", group_id)
+        flash("Could not update this group's starting charts. Please try again.", "danger")
+    return _render_group_row(group)
+
+
+@auth_blueprint.route("/v1/landing-choice/<scope>", methods=["POST"])
+@require_auth
+def landing_choice(scope):
+    """The signed-in user's own starting chart for `scope`: `visual_id` = a top-level visual they
+    can see there, or "" to go back to the default. Two callers: the select on their account page
+    (HTMX -> the re-rendered section, with the outcome as a flash) and the one-time notice on a
+    province page (a plain fetch in visualGeneration.js -> JSON)."""
+    from_page = request.headers.get("HX-Request") == "true"
+    error, opens_on = None, None
+    if "visual_id" not in request.form:
+        # Only an explicit empty value means "back to the default"; a bare POST is a mistake.
+        error, status = "No chart was chosen.", 400
+    else:
+        raw = request.form.get("visual_id", "").strip()
+        try:
+            opens_on = set_user_landing_choice(current_user, scope, raw or None)
+        except UserFacingError as exc:
+            error, status = str(exc), 400
+        except (SQLAlchemyError, ValueError):
+            db.session.rollback()
+            current_app.logger.exception("Error saving landing choice for %s", scope)
+            error, status = "Could not save your choice. Please try again.", 500
+
+    if not from_page:
+        return (jsonify({"error": error}), status) if error else jsonify({"default": opens_on})
+    # htmx does not swap a 4xx/5xx body, so the account page always gets 200 + the section as
+    # it now stands; a refusal rides out as the flash.
+    context = _starting_charts_context()
+    if error:
+        flash(error, "danger")
+    else:
+        row = next((r for r in context["scopes"] if r["province"] == scope), None)
+        opened = next((c for c in row["charts"] if c.name == opens_on), None) if row else None
+        flash(f"Saved. {landing_scope_label(scope)} will open on "
+              f"{(opened.menu_name or opened.name) if opened else 'its default chart'}.", "success")
+    return render_template("v1/partials/starting_charts_section.jinja", **context)
+
+
+def _starting_charts_context():
+    """What the Starting charts section renders: the chart pages (`scopes`) and the two pages
+    that take a saved view instead (`views`)."""
+    return {"scopes": user_starting_charts(current_user), "views": user_starting_views(current_user)}
+
+
+@auth_blueprint.route("/v1/starting-view/<page>", methods=["POST"])
+@require_auth
+def starting_view(page):
+    """Save or clear the signed-in user's starting view for a page whose view lives in the
+    address (Confluence, the DAS Explorer). `query` = the page's current query string (its own
+    "Save as my starting view" button, a plain fetch -> JSON); `link` = a link pasted on the
+    account page; `clear` = remove it (both HTMX -> the re-rendered section + a flash)."""
+    from_account = request.headers.get("HX-Request") == "true"
+
+    def _answer(error = None, status = 400, message = None):
+        if not from_account:
+            return (jsonify({"error": error}), status) if error else jsonify({"saved": True})
+        flash(error or message, "danger" if error else "success")
+        return render_template("v1/partials/starting_charts_section.jinja", **_starting_charts_context())
+
+    if page not in STARTING_VIEW_PAGES:
+        return ("", 404) if not from_account else _answer("That page doesn't have a starting view.")
+    label = STARTING_VIEW_PAGES[page]["label"]
+    if not can_open_view_page(current_user, page):
+        return _answer(f"You don't have access to the {label} page.", status = 403)
+    try:
+        if "clear" in request.form:
+            set_user_starting_view(current_user, page, None)
+            return _answer(message = f"Cleared. {label} will open on its usual view.")
+        raw = request.form.get("link") if "link" in request.form else request.form.get("query")
+        set_user_starting_view(current_user, page, raw or "")
+    except UserFacingError as exc:
+        return _answer(str(exc))
+    except (SQLAlchemyError, ValueError):
+        db.session.rollback()
+        current_app.logger.exception("Error saving starting view for %s", page)
+        return _answer("Could not save that. Please try again.", status = 500)
+    return _answer(message = f"Saved. {label} will open on that view.")
+
+
+# --------------------------------------------------------------------------------------- #
+# "My account": one tab per option. Each tab is its own URL, so it can be linked to (the province
+# page's notice links to starting-charts) and only the open tab's content is computed -- the
+# starting-charts list checks every page the user can open. A new option is an ACCOUNT_TABS entry
+# (key, label, the partial account.jinja includes for it) plus its context in _account_context.
+# --------------------------------------------------------------------------------------- #
+ACCOUNT_TABS = (
+    ("info", "Account info", "v1/partials/account_info.jinja"),
+    ("starting-charts", "Starting charts", "v1/partials/starting_charts_section.jinja"),
+    ("password", "Password", "v1/partials/account_password.jinja"),
+    ("sign-ins", "Sign-in activity", "v1/partials/account_sign_ins.jinja"),
+)
+ACCOUNT_TAB_PARTIALS = {key: partial for key, _, partial in ACCOUNT_TABS}
+
+# The account's own events in UserActivity. One spelling each: the routes below write them, the
+# per-account caps count them (a misspelt type would count nothing and leave the cap open), and
+# the Sign-in activity tab lists and labels them.
+ACTIVITY_USERNAME_CHANGED = "username_changed"
+ACTIVITY_EMAIL_CHANGE_REQUESTED = "email_change_requested"
+ACTIVITY_EMAIL_CHANGED = "email_changed"
+ACTIVITY_EMAIL_CHANGE_NOTICE = "email_change_notice"       # whether the old address was told
+
+# What the "Sign-in activity" tab lists, newest first: the account's own sign-in and security
+# events. Everything else in UserActivity (group changes, admin actions...) is not for this page.
+ACCOUNT_ACTIVITY_TYPES = ("authentication attempt", "logout", PASSWORD_SET_ACTIVITY,
+                          ACTIVITY_USERNAME_CHANGED, ACTIVITY_EMAIL_CHANGE_REQUESTED,
+                          ACTIVITY_EMAIL_CHANGED)
+ACCOUNT_ACTIVITY_LIMIT = 20
+
+# How _confirm_own_password words its two rows; _account_activity_label reads the same strings.
+ACCOUNT_PAGE_WRONG_PASSWORD = "wrong current password"
+ACCOUNT_PAGE_BLOCKED_PREFIX = "Blocked while trying to"
+
+def _account_activity_label(row):
+    """A plain description of one UserActivity row for its own user. Never the raw `details`:
+    that is internal log wording (identifiers, addresses, what another part of the code was
+    doing), written for the audit trail and free to change, not text for this page."""
+    details = row.details or ""
+    if row.activity_type == "authentication attempt":
+        if details == "Successful login":
+            return "Signed in"
+        if ACCOUNT_PAGE_WRONG_PASSWORD in details:
+            return "Wrong password entered on the account page"
+        if details.startswith(ACCOUNT_PAGE_BLOCKED_PREFIX):
+            return "Account change blocked after too many failed attempts"
+        if details.startswith("Failed login"):
+            return "Failed sign-in attempt"
+        if "blocked" in details.lower():
+            return "Sign-in blocked after too many failed attempts"
+        if details.startswith("Login refused"):
+            return "Sign-in refused"
+        return "Sign-in attempt"
+    if row.activity_type == PASSWORD_SET_ACTIVITY:
+        # The fixed prefix, not "changed" anywhere in the text: the emailed-link wording ends in
+        # the username, which may itself contain the word.
+        return ("Password changed" if details.startswith(PASSWORD_CHANGED_PREFIX)
+                else "Password reset by emailed link")
+    return {"logout": "Signed out",
+            ACTIVITY_USERNAME_CHANGED: "Username changed",
+            ACTIVITY_EMAIL_CHANGE_REQUESTED: "Email change requested",
+            ACTIVITY_EMAIL_CHANGED: "Email changed"}.get(row.activity_type, row.activity_type)
+
+def _account_context(tab):
+    context = {"tabs": ACCOUNT_TABS, "active_tab": tab, "tab_partial": ACCOUNT_TAB_PARTIALS[tab]}
+    if tab == "info":
+        # At the cap, the username form is switched off and says when it opens up again.
+        wait = _username_change_wait(current_user)
+        context["username_wait"] = _about(wait) if wait is not None else None
+        wait = _email_change_wait(current_user)
+        context["email_wait"] = _about(wait) if wait is not None else None
+        context["memberships"] = (UserGroups.query.filter_by(user_id = current_user.id)
+                                  .join(Groups, Groups.id == UserGroups.group_id).order_by(Groups.name).all())
+    elif tab == "starting-charts":
+        context.update(_starting_charts_context())
+    elif tab == "sign-ins":
+        rows = (UserActivity.query.filter(UserActivity.user_id == current_user.id,
+                                          UserActivity.activity_type.in_(ACCOUNT_ACTIVITY_TYPES))
+                .order_by(UserActivity.timestamp.desc(), UserActivity.id.desc())
+                .limit(ACCOUNT_ACTIVITY_LIMIT).all())
+        context["activity"] = [{"when": row.timestamp, "what": _account_activity_label(row),
+                                "ip": row.ip_address} for row in rows]
+        context["activity_limit"] = ACCOUNT_ACTIVITY_LIMIT
+    return context
+
+def _render_account(tab):
+    """The account page on `tab`: the bare partial for HTMX (tab links and the forms all swap
+    #account-div), the full shell otherwise."""
+    context = _account_context(tab)
+    if request.headers.get("HX-Request") == "true":
+        return render_template("v1/account.jinja", **context)
+    return render_template("base.jinja", include_partials = "index",
+                        dash_template = "v1/account.jinja", **context)
+
+@auth_blueprint.route("/v1/account", methods=["GET"])
+@auth_blueprint.route("/v1/account/<tab>", methods=["GET"])
+@require_auth
+def account(tab = "info"):
+    """"My account" for the signed-in user: "info" (who they are and their groups, with the
+    username and email forms; roles are changed by a group's managers on User Management),
+    "starting-charts", "password" and "sign-ins"."""
+    if tab not in ACCOUNT_TAB_PARTIALS:
+        return redirect(url_for("auth.account"))
+    return _render_account(tab)
+
+
+def _confirm_own_password(action):
+    """Re-check the signed-in user's password before a sensitive account change (`action`
+    completes "trying to ..."). Returns None when it is right, else the message to show.
+
+    A wrong guess is logged exactly like a failed sign-in ("Failed login..."), so it counts
+    toward the same per-account lockout: someone sitting in a stolen session gets no more
+    guesses at the password here than at the login form."""
+    if login_locked_out(current_user):
+        _log_auth_attempt(current_user, current_user.username,
+                          f"{ACCOUNT_PAGE_BLOCKED_PREFIX} {action}: too many recent failed attempts")
+        return "Too many failed attempts. Please wait a few minutes and try again."
+    if not _password_matches(request.form.get("current_password"), current_user.password_hash):
+        _log_auth_attempt(current_user, current_user.username,
+                          f"Failed login: {ACCOUNT_PAGE_WRONG_PASSWORD} while trying to {action}")
+        return "Your current password is incorrect."
+    return None
+
+
+@auth_blueprint.route("/v1/account/password", methods=["POST"])
+@limiter.limit(lambda: current_app.config["RATELIMIT_LOGIN"])
+@require_auth
+def account_change_password():
+    new_password = request.form.get("new_password") or ""
+    error = _confirm_own_password("change their password")
+    if error is None:
+        if new_password != (request.form.get("confirm_password") or ""):
+            error = "The new passwords do not match."
+        else:
+            valid, message = validate_password(new_password)
+            if not valid:
+                error = message
+            elif _password_matches(new_password, current_user.password_hash):
+                error = "Your new password must be different from your current one."
+    if error:
+        flash(error, "danger")
+        return _render_account("password")
+
+    user = current_user._get_current_object()
+    try:
+        set_user_password(user, new_password, ip_address = request.remote_addr,
+                          details = f"{PASSWORD_CHANGED_PREFIX} {user.username} from their account page")
+    except Exception:
+        flash("We couldn't change your password just now. Please try again.", "danger")
+        return _render_account("password")
+    # set_user_password bumps session_version, which signs out EVERY session for the account,
+    # this one included. Sign this one straight back in under the new version.
+    login_user(user)
+    flash("Your password has been changed. You've been signed out everywhere else.", "success")
+    return _render_account("password")
+
+
+def _about(delta):
+    """A duration for a sentence, rounded UP so "you can try again in ..." is never early:
+    "about 4 hours", "about 1 hour", "about 25 minutes"."""
+    seconds = max(delta.total_seconds(), 0)
+    if seconds > 3600:
+        hours = -(-int(seconds) // 3600)
+        return f"about {hours} hours"
+    if seconds > 45 * 60:
+        return "about 1 hour"
+    minutes = max(-(-int(seconds) // 60), 1)
+    return f"about {minutes} minute{'s' if minutes != 1 else ''}"
+
+def _activity_cap_wait(user, activity_type, limit, window):
+    """How long until `user` is back under a per-account cap (a timedelta), or None if they are
+    under it now: at most `limit` rows of `activity_type` per `window`, counted from their own
+    activity log. Only what wrote a row counts, so each caller decides what that is.
+
+    Each row's age is worked out in the database. UserActivity.timestamp is the database's
+    current_timestamp stored WITHOUT a zone, i.e. local time in whatever zone the database
+    session runs in; subtracting it from Python's naive UTC "now" would only be right while that
+    zone is UTC. So "now" goes in zone-aware and is cast to the session's local time there."""
+    now = sql_cast(sql_literal(datetime.now(timezone.utc), type_ = DateTime(timezone = True)),
+                   DateTime(timezone = False))
+    age = now - UserActivity.timestamp
+    ages = [row_age for (row_age,) in
+            db.session.query(age).filter(UserActivity.user_id == user.id,
+                                         UserActivity.activity_type == activity_type,
+                                         age <= window)
+            .order_by(UserActivity.timestamp.desc(), UserActivity.id.desc()).limit(limit).all()]
+    if len(ages) < limit:
+        return None
+    # The oldest of the rows that fill the allowance is the one that frees a slot first.
+    return max(window - ages[-1], timedelta(seconds = 1))
+
+def _cap_text(limit, window):
+    """"2 times in the last 24 hours"."""
+    hours = int(window.total_seconds() // 3600)
+    return f"{limit} time{'s' if limit != 1 else ''} in the last {hours} hour{'s' if hours != 1 else ''}"
+
+def _username_change_wait(user):
+    """At most USERNAME_CHANGE_LIMIT successful username changes per USERNAME_CHANGE_WINDOW.
+    Attempts that were refused (taken, invalid) never wrote a `username_changed` row, so they
+    don't count here -- the route's per-IP limit covers those."""
+    return _activity_cap_wait(user, ACTIVITY_USERNAME_CHANGED, current_app.config["USERNAME_CHANGE_LIMIT"],
+                              current_app.config["USERNAME_CHANGE_WINDOW"])
+
+def _email_change_wait(user):
+    """At most EMAIL_CHANGE_LIMIT email-change requests per EMAIL_CHANGE_WINDOW. EVERY request
+    that got as far as writing its row counts, whatever became of the email: one for an address
+    that already has an account (nothing sent), and one whose confirmation could not be sent.
+    If either were free, "that one didn't use up my allowance" would tell a signed-in user
+    whether the address is registered -- for the failed send, because only a FREE address ever
+    reaches the mailer, so during a mail outage "it failed" means "nobody has that address"."""
+    return _activity_cap_wait(user, ACTIVITY_EMAIL_CHANGE_REQUESTED, current_app.config["EMAIL_CHANGE_LIMIT"],
+                              current_app.config["EMAIL_CHANGE_WINDOW"])
+
+def _username_cap_text():
+    return _cap_text(current_app.config["USERNAME_CHANGE_LIMIT"], current_app.config["USERNAME_CHANGE_WINDOW"])
+
+
+@auth_blueprint.route("/v1/account/username", methods=["POST"])
+@limiter.limit(lambda: current_app.config["RATELIMIT_USERNAME_CHANGE"])
+@require_auth
+def account_change_username():
+    user = current_user._get_current_object()
+    valid, username = validate_username(request.form.get("username"))
+    wait = _username_change_wait(user)
+    if not valid:
+        flash(username, "danger")
+    elif username == user.username:
+        flash("That is already your username.", "info")
+    elif wait is not None:
+        flash(f"You've changed your username {_username_cap_text()}. "
+              f"You can change it again in {_about(wait)}.", "warning")
+    elif User.query.filter(func.lower(User.username) == username.lower(), User.id != user.id).first():
+        flash("Username already taken. Please choose a different username.", "danger")
+    else:
+        old = user.username
+        user.username = username
+        db.session.add(UserActivity(
+            user_id = user.id,
+            activity_type = ACTIVITY_USERNAME_CHANGED,
+            activity_target_type = "account",
+            activity_target_id = user.id,
+            details = f"Username changed from {old} to {username}",
+            ip_address = request.remote_addr))
+        try:
+            db.session.commit()
+            flash(f"Your username is now {username}.", "success")
+        except IntegrityError:
+            # The unique index is the real guard: two people can pass the check above at once.
+            db.session.rollback()
+            flash("Username already taken. Please choose a different username.", "danger")
+        except SQLAlchemyError:
+            # Anything else (a dropped connection, a failed activity insert) says nothing about
+            # whether the name is free.
+            db.session.rollback()
+            current_app.logger.exception("Error changing username for user %s", user.id)
+            flash("We couldn't change your username just now. Please try again.", "danger")
+    return _render_account("info")
+
+
+def _email_change_token(user, new_email):
+    """A signed, self-contained request to change `user`'s email to `new_email`. It is only good
+    while the account still has the email AND the session_version it was issued under: confirming
+    it (or changing the password) moves one of those, so a link can't be used twice, and two
+    pending links can't both win. Same signing key as password resets; the "purpose" claim keeps
+    the two kinds of link from standing in for each other."""
+    return jwt.encode({
+        "purpose": "email_change",
+        "user_id": user.id,
+        "old_email": user.email,
+        "new_email": new_email,
+        "sv": user.session_version,
+        "exp": (datetime.now(timezone.utc) + current_app.config["PASSWORD_RESET_EXPIRY"]).timestamp(),
+    }, current_app.config["PASSWORD_RESET_JWT_SECRET"], algorithm = "HS256")
+
+def _read_email_change_token(token):
+    """(user, new_email, None) for a link that can still be confirmed, else (None, None, message).
+    Every rejection is logged (_log_token_attempt)."""
+    expired = "This confirmation link has expired. Please request the change again."
+    invalid = "This confirmation link is not valid."
+    stale = "This confirmation link is no longer valid. Please request the change again."
+    try:
+        payload = jwt.decode(token, current_app.config["PASSWORD_RESET_JWT_SECRET"], algorithms = ["HS256"])
+    except jwt.ExpiredSignatureError:
+        _log_token_attempt("email_change", "expired")
+        return None, None, expired
+    except jwt.InvalidTokenError:
+        _log_token_attempt("email_change", "invalid or tampered")
+        return None, None, invalid
+    if payload.get("purpose") != "email_change":
+        _log_token_attempt("email_change", "wrong token purpose")
+        return None, None, invalid
+    user = User.query.get(payload.get("user_id")) if payload.get("user_id") else None
+    new_email = payload.get("new_email")
+    if user is None or not new_email:
+        _log_token_attempt("email_change", "unknown account")
+        return None, None, invalid
+    if user.status != User.STATUS_ACTIVE:
+        _log_token_attempt("email_change", "account not active", user_id = user.id)
+        return None, None, stale
+    if (payload.get("sv") != user.session_version
+            or (payload.get("old_email") or "").lower() != user.email.lower()):
+        _log_token_attempt("email_change", "superseded", user_id = user.id)
+        return None, None, stale
+    if User.query.filter(func.lower(User.email) == new_email.lower(), User.id != user.id).first():
+        _log_token_attempt("email_change", "address now in use", user_id = user.id)
+        return None, None, stale
+    return user, new_email, None
+
+def _send_account_email(to_address, subject, html_body, dev_note):
+    """Send one account email. Under DEBUG (dev only) it goes to the server log INSTEAD of SES,
+    like the invite and reset links.
+
+    `html_body` is HTML: the caller escapes every value it quotes (markupsafe.escape). An email
+    address may contain "&" and "#", and a mail client reads "&lt" or "&#60" as a character even
+    without the closing ";", so an unescaped address can be shown as a different one."""
+    if current_app.config["DEBUG"]:
+        current_app.logger.info("DEV %s for %s", dev_note, to_address)
+        return True
+    return send_ses_email([to_address], subject, html_body)
+
+
+def _account_mail_went_out(response):
+    """deduct_when for the site-wide mail ceiling: only a request that got as far as queueing
+    its email draws it down (as forgot_password only counts completed requests), so refused
+    ones -- a wrong password, the per-account cap -- can't spend the budget shared with password
+    resets. A request for an address that turns out to be taken draws it down too: the web
+    request never learns which it was (see account_request_email_change)."""
+    return bool(request_globals.get("account_mail_attempted"))
+
+
+def deliver_email_change_confirmation(activity_id, user_id, new_email, session_version, old_email):
+    """The worker's half of an email-change request (the send_email_change_confirmation task):
+    if `new_email` is free, mail it the confirmation link; if it belongs to another account,
+    send nothing. Either way the outcome goes into the request's own activity row
+    (`activity_id`) for the audit trail, and is returned.
+
+    Everything that differs between a free address and a taken one happens HERE, off the web
+    request: the lookup, minting the token, and the call to the mail service. That is the point
+    of running it in the background -- done inline, a free address answers a few hundred
+    milliseconds later than a taken one, which tells anyone timing it who has an account.
+
+    `session_version` and `old_email` are the account's as they were when the request was made.
+    The link is bound to them: a password change, or another email change being confirmed, is
+    how the owner cancels a change they did not ask for (it moves one of the two), and that must
+    work whether it lands before or AFTER this task runs. So if either has moved since the
+    request, nothing is sent -- a link minted now, from the account as it is now, would be a
+    fresh, valid one that the cancellation never touched."""
+    user = db.session.get(User, user_id)
+    row = db.session.get(UserActivity, activity_id)
+    if user is None or row is None or user.status != User.STATUS_ACTIVE:
+        return "skipped: account or request no longer there"
+    if user.session_version != session_version or user.email.lower() != (old_email or "").lower():
+        outcome = "superseded before it was sent, nothing sent"
+    elif User.query.filter(func.lower(User.email) == new_email.lower(), User.id != user.id).first():
+        outcome = "address already in use, nothing sent"
+    else:
+        link = (f"{current_app.config.get('PUBLIC_BASE_URL')}/v1/account/confirm-email/"
+                f"{_email_change_token(user, new_email)}")
+        try:
+            sent = _send_account_email(
+                new_email, "Confirm your new CANASK email address",
+                f"""
+                <p>Someone signed in to the CANASK account <strong>{escape(user.username)}</strong> asked to
+                change its email address to this one.</p>
+                <p><a href="{escape(link)}">Confirm the new email address</a>.</p>
+                <p>Or paste this link into your browser:<br>{escape(link)}</p>
+                <p>This link expires in {_format_duration(current_app.config["PASSWORD_RESET_EXPIRY"])}. If you
+                didn't ask for this, ignore this email and nothing will change.</p>
+                """,
+                f"email-change link: {link}")
+        except Exception:
+            current_app.logger.exception("Error sending email-change confirmation for user %s", user.id)
+            sent = False
+        if not sent:
+            current_app.logger.error("Failed to send email-change confirmation for user %s", user.id)
+        outcome = "confirmation sent" if sent else "confirmation could not be sent"
+    row.details = f"Email change requested to {new_email} ({outcome})"
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Error recording the email-change outcome for user %s", user.id)
+    return outcome
+
+
+@auth_blueprint.route("/v1/account/email", methods=["POST"])
+# The forgot-password form's budget: the same per-IP limit, and the same site-wide SES cost
+# ceiling (shared key), drawn down only when a message is actually sent.
+@limiter.limit(lambda: current_app.config["RATELIMIT_PASSWORD_RESET"])
+@limiter.limit(lambda: current_app.config["RATELIMIT_PASSWORD_RESET_GLOBAL"],
+               key_func = lambda: "password-reset-global",
+               deduct_when = _account_mail_went_out)
+@require_auth
+def account_request_email_change():
+    """Step one of changing your email: confirm your password, then a link goes to the NEW
+    address. The email on the account does not change until that link is confirmed
+    (account_confirm_email), so a typo can't cut you off from password resets."""
+    user = current_user._get_current_object()
+    valid, new_email = validate_email(request.form.get("new_email"), required = True)
+    if not valid:
+        flash(new_email, "danger")
+        return _render_account("info")
+    error = _confirm_own_password("change their email")
+    if error:
+        flash(error, "danger")
+        return _render_account("info")
+    if new_email.lower() == user.email.lower():
+        flash("That is already your email address.", "info")
+        return _render_account("info")
+    # Without a public address there is no link to send. Say so before anything is counted.
+    if not current_app.config.get("PUBLIC_BASE_URL"):
+        current_app.logger.error("PUBLIC_BASE_URL is not set; cannot build email-change link for %s", user.username)
+        flash("Email changes aren't available right now. Please contact a site administrator.", "danger")
+        return _render_account("info")
+
+    # One request at a time per account: the row lock is held until the request's row is
+    # committed below (or, on a refusal, until the request ends), so two posts sent together
+    # can't both pass the cap check.
+    db.session.query(User.id).filter(User.id == user.id).with_for_update().one()
+    wait = _email_change_wait(user)
+    if wait is not None:
+        cap = _cap_text(current_app.config["EMAIL_CHANGE_LIMIT"], current_app.config["EMAIL_CHANGE_WINDOW"])
+        flash(f"You've asked to change your email {cap}. You can ask again in {_about(wait)}.", "warning")
+        return _render_account("info")
+
+    # From here on the request does the same thing for every address, and never finds out
+    # whether it is free. An address that belongs to another account must get the SAME answer,
+    # after the same wait, and no email: saying "that one is taken", or answering sooner
+    # because there was no mail to send, would let any signed-in user test who has an account.
+    # The worker makes that call and sends (deliver_email_change_confirmation).
+    #
+    # The row is what the cap counts, so it is committed BEFORE anything is queued: a request
+    # that can't be recorded sends nothing, rather than sending mail the cap never hears about.
+    # It counts whatever becomes of the email (see _email_change_wait).
+    row = UserActivity(
+        user_id = user.id,
+        activity_type = ACTIVITY_EMAIL_CHANGE_REQUESTED,
+        activity_target_type = "account",
+        activity_target_id = user.id,
+        details = f"Email change requested to {new_email} (queued)",
+        ip_address = request.remote_addr)
+    db.session.add(row)
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Error recording email-change request for user %s", user.id)
+        flash("We couldn't start that just now. Please try again.", "danger")
+        return _render_account("info")
+
+    request_globals.account_mail_attempted = True
+    try:
+        # The account's session version and address as they are now go with it: the worker
+        # sends the link only if they still hold when it gets there.
+        send_email_change_confirmation.apply_async(
+            args = [row.id, user.id, new_email, user.session_version, user.email], retry = False)
+    except Exception:
+        # The queue is down. The answer stays the same (the message below already covers "it
+        # didn't arrive"); the audit row says what happened.
+        current_app.logger.exception("Could not queue the email-change confirmation for user %s", user.id)
+        row.details = f"Email change requested to {new_email} (could not be queued, nothing sent)"
+        try:
+            db.session.commit()
+        except SQLAlchemyError:
+            db.session.rollback()
+            current_app.logger.exception("Error recording the email-change outcome for user %s", user.id)
+
+    flash(f"We've sent a confirmation link to {new_email}. Your email stays {user.email} until "
+          f"you open it. If it doesn't arrive, check the address and try again.", "info")
+    return _render_account("info")
+
+
+EMAIL_CHANGE_SESSION_KEY = "email_change_token"
+
+@auth_blueprint.route("/v1/account/confirm-email", methods=["GET", "POST"])
+@auth_blueprint.route("/v1/account/confirm-email/<token>", methods=["GET"])
+@limiter.limit(lambda: current_app.config["RATELIMIT_PASSWORD_RESET_SUBMIT"],
+               exempt_when = lambda: request.method == "GET")
+def account_confirm_email(token = None):
+    """Step two: the link from the new mailbox. No sign-in needed (it is often opened on another
+    device) -- the link itself is the proof. Opening it changes nothing, because mail scanners
+    open links: it parks the token in the session and shows a confirm button at the bare
+    address (the same hand-off as reset_password, so the bearer token is not left in the address
+    bar, the Referer, or the confirming POST's log line). The change is made on POST."""
+    def _leave():
+        target = url_for("auth.account") if current_user.is_authenticated else url_for("auth.login")
+        if request.headers.get("HX-Request"):
+            return "", 204, {"HX-Redirect": target}   # the flash renders on that page
+        return redirect(target)
+
+    if token:
+        _, _, error = _read_email_change_token(token)
+        if error:
+            flash(error, "danger")
+            return _leave()
+        session[EMAIL_CHANGE_SESSION_KEY] = token
+        return redirect(url_for("auth.account_confirm_email"))
+
+    token = session.get(EMAIL_CHANGE_SESSION_KEY)
+    if not token:
+        flash("Open the link in your confirmation email to change your email address.", "danger")
+        return _leave()
+    user, new_email, error = _read_email_change_token(token)
+    if error:
+        session.pop(EMAIL_CHANGE_SESSION_KEY, None)
+        flash(error, "danger")
+        return _leave()
+    if request.method == "GET":
+        return render_template("base.jinja", include_partials = "index",
+                            dash_template = "v1/confirm_email.jinja",
+                            account_user = user, new_email = new_email)
+
+    # Whose session is this? Asked BEFORE the account is touched: current_user loads lazily, and
+    # load_user compares the session's version with the account's, so asking after the bump
+    # below would find this very session already signed out and never sign it back in.
+    was_signed_in_as_them = current_user.is_authenticated and current_user.id == user.id
+
+    old_email = user.email
+    user.email = new_email
+    # Bumping the version is what makes the link single-use and kills any other pending link
+    # (_read_email_change_token). It also signs the account out everywhere, which is right for a
+    # change to how you sign in; this session is signed back in below if it is theirs.
+    user.session_version = (user.session_version or 0) + 1
+    # A password-reset link already sitting in the OLD mailbox must die with the change too:
+    # moving the account off that address is how its owner shuts that mailbox out.
+    supersede_password_resets(user)
+    db.session.add(UserActivity(
+        user_id = user.id,
+        activity_type = ACTIVITY_EMAIL_CHANGED,
+        activity_target_type = "account",
+        activity_target_id = user.id,
+        details = f"Email changed from {old_email} to {new_email}",
+        ip_address = request.remote_addr))
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Error changing email for user %s", user.id)
+        flash("We couldn't change your email just now. Please request the change again.", "danger")
+        return _leave()
+    session.pop(EMAIL_CHANGE_SESSION_KEY, None)
+    # Only a session that was already theirs is signed back in: the link proves control of the
+    # new mailbox, which is not a reason to sign in whoever opens it.
+    if was_signed_in_as_them:
+        login_user(user)
+    # Tell the address that just lost the account, in case its owner did not ask for this. The
+    # change is already made, so nothing below may stop the answer; whether that one alert went
+    # out is recorded, because it is the only notice the old mailbox gets.
+    try:
+        notified = _send_account_email(
+            old_email, "Your CANASK email address was changed",
+            f"""
+            <p>The email address on the CANASK account <strong>{escape(user.username)}</strong> was changed
+            from this address to <strong>{escape(new_email)}</strong>.</p>
+            <p>If you made this change, you don't need to do anything.</p>
+            <p>If you didn't, contact a CANASK site administrator right away.</p>
+            """,
+            f"email-changed notice (now {new_email})")
+    except Exception:
+        current_app.logger.exception("Error sending the email-changed notice for user %s", user.id)
+        notified = False
+    if not notified:
+        current_app.logger.error("Failed to send email-changed notice to the old address of user %s", user.id)
+    try:
+        db.session.add(UserActivity(
+            user_id = user.id,
+            activity_type = ACTIVITY_EMAIL_CHANGE_NOTICE,
+            activity_target_type = "account",
+            activity_target_id = user.id,
+            details = (f"Notice of the email change sent to {old_email}" if notified
+                       else f"Notice of the email change could NOT be sent to {old_email}"),
+            ip_address = request.remote_addr))
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Error recording the email-changed notice for user %s", user.id)
+    flash(f"Your email address is now {new_email}.", "success")
+    return _leave()
 
 
 # --------------------------------------------------------------------------------------- #
@@ -1945,15 +2738,15 @@ def set_visibility(visual_id):
     source_id = visual.data_source_id
     try:
         set_visual_visibility(visual_id, request.form.get("visibility", ""), changed_by = current_user.id)
-    except ValueError as exc:
+    except UserFacingError as exc:
         # Validation failure (bad value / drill-hierarchy conflict): set_visual_visibility raises
         # before mutating, so flash (via the HX out-of-band swap) and re-render the section unchanged.
         flash(str(exc), "danger")
-    except Exception as exc:
+    except Exception:
         # A DB/commit failure (e.g. IntegrityError) must not 500 the HTMX partial -- roll back the
         # session, log it, and re-render the section so the toggles reset to their persisted state.
         db.session.rollback()
-        current_app.logger.error(f"Error setting visibility for visual {visual_id}: {exc}")
+        current_app.logger.exception("Error setting visibility for visual %s", visual_id)
         flash("Could not update this visual's visibility. Please try again.", "danger")
     # Re-render the whole section: a change can cascade to descendant rows, not just this one.
     return render_template("v1/partials/visual_visibility_section.jinja",
@@ -1975,15 +2768,15 @@ def bulk_set_visibility(source_id):
         if changed:
             flash(f"{changed} visual{'s' if changed != 1 else ''} set to "
                   f"{request.form.get('visibility')}.", "success")
-    except ValueError as exc:
+    except UserFacingError as exc:
         # Validation failure (bad value): set_source_visibility raises before mutating, so flash
         # (via the HX out-of-band swap) and re-render the section unchanged.
         flash(str(exc), "danger")
-    except Exception as exc:
+    except Exception:
         # A DB/commit failure must not 500 the HTMX partial -- roll back the session, log it, and
         # re-render the section so the toggles reset to their persisted state.
         db.session.rollback()
-        current_app.logger.error(f"Error setting visibility for source {source_id}: {exc}")
+        current_app.logger.exception("Error setting visibility for source %s", source_id)
         flash("Could not update this data source's visibility. Please try again.", "danger")
     return render_template("v1/partials/visual_visibility_section.jinja",
                         source = DataSources.query.get(source_id),
@@ -1993,8 +2786,15 @@ def bulk_set_visibility(source_id):
 @auth_blueprint.route("/v1/visuals/<int:visual_id>/default", methods=["POST"])
 @require_auth
 def set_default_visual(visual_id):
-    # Permission is source-ownership (Data Owner of the visual's source / site admin), like the
-    # visibility route above -- checked explicitly rather than via a role decorator.
+    # The site-wide default is one per province across every data source, so it is a site-admin
+    # setting: a Data Owner sees only their own sources and must not be able to move the page off
+    # another owner's visual. Owners choose what their OWN group opens on instead (group_landing).
+    if not current_user.site_admin:
+        flash("Only site admins can change a page's site-wide default. To set what a page opens "
+              "on for your own group, go to Group Management → Starting charts.", "danger")
+        return _ownership_bounce()
+    # The admin must still be able to manage the visual's source (a restricted source they are
+    # outside of is closed to them) -- checked explicitly rather than via a role decorator.
     visual = Visuals.query.get(visual_id)
     if not visual or visual.data_source_id is None or not can_manage_source(current_user, visual.data_source_id):
         flash("You do not have permission to change this visual's default status.", "danger")
@@ -2002,15 +2802,16 @@ def set_default_visual(visual_id):
     source_id = visual.data_source_id
     try:
         set_province_default_visual(visual_id, changed_by = current_user.id)
-    except ValueError as exc:
-        # Validation failure (not found / not a root visual): set_province_default_visual raises
-        # before mutating, so flash (via the HX out-of-band swap) and re-render the section unchanged.
+    except UserFacingError as exc:
+        # Validation failure (not found / not a root visual / the current default is on a source
+        # this admin is outside of): set_province_default_visual raises before mutating, so flash
+        # (via the HX out-of-band swap) and re-render the section unchanged.
         flash(str(exc), "danger")
-    except Exception as exc:
+    except Exception:
         # A DB/commit failure must not 500 the HTMX partial -- roll back, log, and re-render so the
         # star resets to its persisted state.
         db.session.rollback()
-        current_app.logger.error(f"Error setting default for visual {visual_id}: {exc}")
+        current_app.logger.exception("Error setting default for visual %s", visual_id)
         flash("Could not update this visual's default status. Please try again.", "danger")
     # The default is one-per-province, but a province's visuals can live in several source sections,
     # so setting one default clears the star in another source's card. Re-render the posted source as
@@ -2121,7 +2922,8 @@ def accept_invite(token = None):
                 username = username,
                 password = password,
                 invited_by = invite.sent_by,
-                site_admin = invite.site_admin_invite
+                site_admin = invite.site_admin_invite,
+                invite = invite
             )
             
             # Assign group memberships

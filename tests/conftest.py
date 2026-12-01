@@ -183,6 +183,22 @@ def client(app, db_session, app_context):
 
 
 @pytest.fixture()
+def invented_provinces_are_pages(monkeypatch):
+    """The starting-chart helpers only accept a scope that has a page of its own (the active
+    provinces and the national dashboards; never the DAS gate scope "canada-das"). The landing
+    tests invent a province per test (unique("prov")) so they can't see each other's visuals;
+    with this, every scope that has a visual counts as a page -- except "canada-das", so the
+    rule itself stays testable."""
+    from data_viz.auth import auth_helpers
+    from data_viz.database.models import Visuals
+
+    def scopes():
+        return {province for (province,) in _db.session.query(Visuals.province).distinct()} - {"canada-das"}
+
+    monkeypatch.setattr(auth_helpers, "_page_scopes", scopes)
+
+
+@pytest.fixture()
 def ses_outbox(monkeypatch):
     """Capture outbound email. Patches the names BOUND at the call sites, not the definition
     site: data_viz.main imports send_ses_email_result (it stores the failure reason), the auth
@@ -200,6 +216,29 @@ def ses_outbox(monkeypatch):
     monkeypatch.setattr("data_viz.main.send_ses_email_result", fake_send_result)
     monkeypatch.setattr("data_viz.auth.auth.send_ses_email", fake_send)
     return sent
+
+
+@pytest.fixture(autouse=True)
+def account_mail_queue(monkeypatch):
+    """The email-change request queues its confirmation email on the Celery worker
+    (auth.send_email_change_confirmation). Autouse, so no test reaches for a real broker: the
+    queue is replaced with one that records what was queued (`.queued`, a list of the task's
+    args) and, unless a test sets `.deliver = False`, runs the worker's half on the spot --
+    which is what lets a test post the form and then read the email in ses_outbox."""
+    record = SimpleNamespace(queued=[], deliver=True, fail=None)
+
+    def apply_async(args=None, **_options):
+        if record.fail is not None:
+            raise record.fail
+        record.queued.append(tuple(args))
+        if record.deliver:
+            from data_viz.auth.auth import deliver_email_change_confirmation
+            deliver_email_change_confirmation(*args)
+        return SimpleNamespace(id=f"fake-mail-task-{len(record.queued)}")
+
+    monkeypatch.setattr("data_viz.auth.auth.send_email_change_confirmation",
+                        SimpleNamespace(apply_async=apply_async))
+    return record
 
 
 @pytest.fixture()
@@ -226,4 +265,7 @@ def celery_stub(monkeypatch):
     monkeypatch.setattr("data_viz.auth.auth.expire_invite",
                         SimpleNamespace(apply_async=fake_apply_async))
     monkeypatch.setattr("data_viz.auth.auth.AsyncResult", _FakeAsyncResult)
+    # `flask clear-invites --email` revokes expiry tasks too (data_viz/cli.py binds its own name).
+    # Unpatched it talks to the real broker: fine on a machine running Redis, a connection error in CI.
+    monkeypatch.setattr("data_viz.cli.AsyncResult", _FakeAsyncResult)
     return record

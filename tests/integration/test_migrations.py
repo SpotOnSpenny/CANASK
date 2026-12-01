@@ -61,3 +61,78 @@ def test_upgrade_head_on_empty_database(scratch_db_url):
         assert stamped == expected_head
     finally:
         conn.close()
+
+
+def _upgrade(scratch_db_url, revision):
+    env = {**os.environ, "DATABASE_URL": scratch_db_url, "FLASK_APP": "data_viz"}
+    result = subprocess.run(
+        [sys.executable, "-m", "flask", "db", "upgrade", revision],
+        env=env, capture_output=True, text=True, timeout=180, cwd=REPO_ROOT)
+    assert result.returncode == 0, f"flask db upgrade {revision} failed:\n{result.stderr}"
+
+
+@pytest.mark.migrations
+def test_invite_backfill_links_accepted_invites_to_their_accounts(scratch_db_url):
+    """c2f8a5d9e3b1 runs once against real data: every already-accepted invite must end up
+    tied to the account it created (matched by email, ignoring case), with the time it was
+    accepted where the activity log has it -- and nothing else may be touched."""
+    _upgrade(scratch_db_url, "b6e1d4a8c3f7")
+    url = make_url(scratch_db_url)
+    conn = psycopg2.connect(host=url.host, port=url.port or 5432, user=url.username,
+                            password=url.password, dbname=url.database)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            def user(email, username):
+                cur.execute("INSERT INTO users (email, username, password_hash, status) "
+                            "VALUES (%s, %s, 'x', 'active') RETURNING id", (email, username))
+                return cur.fetchone()[0]
+
+            def invite(email, status, sent_by):
+                cur.execute("INSERT INTO invites (email, status, sent_at, expires_at, sent_by) "
+                            "VALUES (%s, %s, '2026-01-01', '2026-01-04', %s) RETURNING id",
+                            (email, status, sent_by))
+                return cur.fetchone()[0]
+
+            def activity(user_id, activity_type, when):
+                cur.execute("INSERT INTO user_activity (user_id, activity_type, timestamp) "
+                            "VALUES (%s, %s, %s)", (user_id, activity_type, when))
+
+            inviter = user("inviter@example.org", "inviter")
+            # Accepted; the account's address differs from the invite's only in case; two
+            # "created via invite" rows (the earliest is when it happened) and an unrelated one.
+            mixed = user("Mixed.Case@Example.org", "mixedcase")
+            accepted = invite("mixed.case@example.org", "accepted", inviter)
+            activity(mixed, "account created via invite", "2026-01-03 10:00:00")
+            activity(mixed, "account created via invite", "2026-01-02 09:30:00")
+            activity(mixed, "authentication attempt", "2026-01-01 08:00:00")
+            # Accepted, but the activity log has no row for it.
+            quiet = user("quiet@example.org", "quiet")
+            accepted_no_log = invite("quiet@example.org", "accepted", inviter)
+            # Not accepted: a matching account must not be linked.
+            user("pending@example.org", "pendingperson")
+            pending = invite("pending@example.org", "pending", inviter)
+            user("expired@example.org", "expiredperson")
+            expired = invite("expired@example.org", "expired", inviter)
+            user("revoked@example.org", "revokedperson")
+            revoked = invite("revoked@example.org", "revoked", inviter)
+            # Accepted, but the account is gone.
+            orphan = invite("nobody@example.org", "accepted", inviter)
+
+        _upgrade(scratch_db_url, "c2f8a5d9e3b1")
+
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, accepted_user_id, accepted_username, accepted_at FROM invites")
+            rows = {row[0]: row[1:] for row in cur.fetchall()}
+            cur.execute("SELECT indexdef FROM pg_indexes WHERE tablename = 'invites' "
+                        "AND indexname = 'ix_invites_accepted_user_id'")
+            index = cur.fetchone()
+    finally:
+        conn.close()
+
+    assert rows[accepted][:2] == (mixed, "mixedcase")
+    assert str(rows[accepted][2]) == "2026-01-02 09:30:00"
+    assert rows[accepted_no_log] == (quiet, "quiet", None)
+    for untouched in (pending, expired, revoked, orphan):
+        assert rows[untouched] == (None, None, None), untouched
+    assert index is not None and "accepted_user_id" in index[0]

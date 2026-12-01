@@ -46,3 +46,5 @@ celerybeat-schedule-wal.pid
 CLAUDE.md
 *Zone.Identifier
 PRODUCT.md
+# JavaScript test tooling: not part of any image
+node_modules/

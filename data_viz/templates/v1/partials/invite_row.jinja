@@ -1,5 +1,14 @@
 <tr id="invite-row-{{ invite.id }}">
-    <td>{{ invite.email }}</td>
+    <td>{{ invite.email }}
+        {# An accepted invite keeps the address it was SENT to; this line says who that account is
+           now, so the row still makes sense after they change their own username or email. Who
+           may see it is decided in auth_helpers.invite_account: a group manager only while the
+           account is still in a group they manage. #}
+        {% set account = invite_account(invite, managed_group_ids) %}
+        {% if account %}
+        <div class="small text-body-secondary">Account: {{ account.username }}{% if account.signed_up_as %} (signed up as {{ account.signed_up_as }}){% endif %}{% if account.email_now %} · now {{ account.email_now }}{% endif %}{% if account.status %} · {{ account.status }}{% endif %}</div>
+        {% endif %}
+    </td>
     <td>
         {% if invite.site_admin_invite %}
             <span class="badge bg-primary">Site Admin</span>

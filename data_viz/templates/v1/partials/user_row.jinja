@@ -10,7 +10,21 @@
     {% endif %}
 {% endfor %}
 <tr id="user-row-{{ user.id }}" data-scope="{{ 'other' if outside else 'mine' }}" data-groups="{{ row_group_ids|join(' ') }}">
-    <td>{{ user.email }}</td>
+    <td>{{ user.email }}
+        {# How this account came to exist: when it was invited, who sent the invite (their CURRENT
+           name), which groups were on it, and what the account was called then if that has
+           changed since. What a group manager may see of it is decided in one place,
+           auth_helpers.invite_history (only their own groups, and the sender only when that
+           says nothing about other groups). Never on a directory (`outside`) row. #}
+        {% if not outside %}
+        {% set joined = invite_history(user, managed_group_ids) %}
+        {% if joined %}
+        <div class="small text-body-secondary">Invited {{ joined.sent_on.strftime('%Y-%m-%d') }}{% if joined.inviter %} by {{ joined.inviter }}{% endif %}{% if joined.site_admin_invite %} (site admin invite){% elif joined.groups %} · groups on the invite: {{ joined.groups | join(", ") }}{% endif %}{% if joined.sent_to %} · as {{ joined.sent_to }}{% endif %}{% if joined.signed_up_as %} · signed up as {{ joined.signed_up_as }}{% endif %}</div>
+        {% elif managed_group_ids is none and not user.joined_invite %}
+        <div class="small text-body-secondary">No invite on record</div>
+        {% endif %}
+        {% endif %}
+    </td>
     <td>{{ user.username }}</td>
     <td>
         {% if user.site_admin and not outside %}

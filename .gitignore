@@ -41,3 +41,6 @@ deploy/nginx/tls/*
 backups/
 *.sql
 *.sql.gz
+
+# JavaScript test tooling (tests/js): installed by `npm ci`, never committed
+node_modules/

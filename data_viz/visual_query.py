@@ -8,9 +8,12 @@
 from collections import defaultdict
 
 from flask import g
+from sqlalchemy import case, or_
 
-from data_viz.database.models import (Visuals, VisualQuery, DataPoints, DataSources,
-                                       UserGroups, GroupVisuals, GroupDataSources)
+from data_viz.database import db
+from data_viz.database.models import (Visuals, VisualQuery, DataPoints, DataSources, Groups,
+                                       UserGroups, GroupVisuals, GroupDataSources,
+                                       GroupLandingVisuals, UserLandingChoices)
 from data_viz.auth.role_hierarchy import ROLE_HIERARCHY
 from data_viz.auth.restricted import uncovered_source_ids
 
@@ -113,7 +116,54 @@ def allowed_visuals(user, province):
     return _filter_visible(visuals, _viewer_context(user))
 
 
-def _visual_has_data(visual, geo_values=None):
+def geo_predicates_for(visuals):
+    """{visual id: [its geo predicate values]} for `visuals`, in one query -- what
+    _visual_has_data would otherwise look up one visual at a time."""
+    ids = [v.id for v in visuals]
+    geo_preds = defaultdict(list)
+    if ids:
+        for row in VisualQuery.query.filter(VisualQuery.filter_type == "geo",
+                                            VisualQuery.for_visual_id.in_(ids)).all():
+            geo_preds[row.for_visual_id].append(row.filter_value)
+    return geo_preds
+
+
+def reported_facts_for(visuals):
+    """Everything _visual_has_data needs to answer for `visuals` without a query each: which
+    combinations of (source, metric, second dimension) -- on their own, per geo type, and per
+    province geo -- have at least one reported, non-zero fact. One DISTINCT query over those
+    sources' facts; pass the result as `reported`. The filters here and the keys read in
+    _visual_has_data are one rule written twice, pinned together by
+    tests/integration/test_visual_query_db.py::TestBatchedHasData."""
+    with_data = [v for v in visuals if v.metric]
+    if not with_data:
+        return set()
+    source_ids = {v.data_source_id for v in with_data}
+    in_sources = DataPoints.data_source_id.in_(source_ids - {None})
+    if None in source_ids:
+        in_sources = or_(in_sources, DataPoints.data_source_id.is_(None))
+    province_geo = case((DataPoints.geo_type == "province", DataPoints.geo), else_=None)
+    rows = db.session.query(
+        DataPoints.data_source_id, DataPoints.data_metric, DataPoints.dimension2_type,
+        DataPoints.geo_type, province_geo,
+    ).filter(
+        in_sources,
+        DataPoints.data_metric.in_({v.metric for v in with_data}),
+        DataPoints.data_type != "additional_rows",
+        DataPoints.data_value.isnot(None),
+        DataPoints.data_value != 0,
+    ).distinct().all()
+    reported = set()
+    for source_id, metric, dimension2_type, geo_type, geo in rows:
+        key = (source_id, metric, dimension2_type)
+        reported.add(key)
+        reported.add(key + (geo_type,))
+        if geo is not None:
+            reported.add(key + ("province", geo))
+    return reported
+
+
+def _visual_has_data(visual, geo_values=None, reported=None):
     """Whether a visual has anything to show. Structural visuals (no metric -- maps / drill headings /
     sourceless scaffolding) always count. A data-bearing visual counts only if it has at least one
     REPORTED, non-zero fact -- matching the frontend, which hides series that are entirely zero,
@@ -121,13 +171,20 @@ def _visual_has_data(visual, geo_values=None):
     from the menu instead of opening to an empty chart.
 
     `geo_values` is this visual's geo predicate list; pass it pre-loaded (e.g. batched in one query by
-    accessible_provinces) to avoid a per-visual `_predicates` round-trip, else it's looked up here."""
+    accessible_provinces) to avoid a per-visual `_predicates` round-trip, else it's looked up here.
+    `reported` is reported_facts_for's answer for a batch that includes this visual: with it there
+    is no query here at all (the account page checks every page a user can open in one go)."""
     if not visual.metric:
         return True
     if geo_values is None:
         geo_values = _predicates(visual.id).get("geo", [])
     if visual.geo_type == "province" and not geo_values:
         return False   # province-level visual not scoped to a geo -> no data of its own
+    if reported is not None:
+        key = (visual.data_source_id, visual.metric, visual.dimension2_type)
+        if visual.geo_type == "province":
+            return key + ("province", geo_values[0]) in reported
+        return (key + (visual.geo_type,) if visual.geo_type else key) in reported
     query = DataPoints.query.filter(
         DataPoints.data_source_id == visual.data_source_id,
         DataPoints.data_metric == visual.metric,
@@ -151,9 +208,36 @@ def displayable_visuals(user, province):
     (structural maps kept), with orphaned drill-children pruned. The single source the menu and the
     fact payload share, so they never disagree -- a visual the menu hides is never in the data."""
     allowed = allowed_visuals(user, province)
-    kept = {v.id for v in allowed if _visual_has_data(v)}
+    geo_preds = geo_predicates_for(allowed)
+    kept = {v.id for v in allowed if _visual_has_data(v, geo_preds.get(v.id, []))}
     _prune_orphans(allowed, kept)
     return [v for v in allowed if v.id in kept]
+
+
+def displayable_by_province(user, provinces):
+    """displayable_visuals for several provinces at once: {province: [Visuals]}, the same lists
+    in the same order. A handful of queries in total (the viewer's context, the visuals, their
+    geo predicates, one pass over the facts), where a displayable_visuals call per province
+    costs a query per visual -- the account page's Starting charts tab lists every page a user
+    can open and is re-rendered on every change."""
+    provinces = list(provinces)
+    if not provinces:
+        return {}
+    ctx = _viewer_context(user)
+    by_province = defaultdict(list)
+    for visual in Visuals.query.filter(Visuals.province.in_(provinces)).order_by(Visuals.id).all():
+        by_province[visual.province].append(visual)
+    visible = {province: _filter_visible(visuals, ctx) for province, visuals in by_province.items()}
+    everything = [v for visuals in visible.values() for v in visuals]
+    geo_preds = geo_predicates_for(everything)
+    reported = reported_facts_for(everything)
+    result = {}
+    for province in provinces:
+        allowed = visible.get(province, [])
+        kept = {v.id for v in allowed if _visual_has_data(v, geo_preds.get(v.id, []), reported)}
+        _prune_orphans(allowed, kept)
+        result[province] = [v for v in allowed if v.id in kept]
+    return result
 
 
 def accessible_provinces(user):
@@ -223,21 +307,104 @@ def build_province_menu(province, user=None):
             "vis-parent": visual.vis_parent_name,
             "next-vis": visual.next_vis_name,
         }
-    # Landing visual: the flagged default if the user may see it, else the first allowed level-1 visual.
-    default = next((v.name for v in allowed if v.is_default), None)
-    if default is None:
-        default = next((v.name for v in allowed if v.level == "1"), None)
-    if default is None and allowed:
-        # No level-1 visual at all (a degenerate menu): land on the shallowest available rather than an
-        # arbitrary row, so we never open straight into a deep drill child without its parent in view.
-        default = min(allowed, key=lambda v: _menu_level(v) or 99).name
+    default, landing = landing_for(user, province, allowed)
     # Top-level menu dropdowns, derived from the level-1 visuals' menu_parent (ordered by first
     # appearance) -- the frontend builds its menu categories from this instead of a hard-coded list.
     categories = []
     for visual in allowed:
         if visual.level == "1" and visual.menu_parent and visual.menu_parent not in categories:
             categories.append(visual.menu_parent)
-    return {"config": config, "default": default, "categories": categories}
+    return {"config": config, "default": default, "categories": categories, "landing": landing}
+
+
+def landing_inputs(user):
+    """The part of resolve_landing's reading that does not depend on the page: (the user's
+    memberships, their groups' picks grouped by province). Load it once and pass it as `inputs`
+    when resolving many pages in one request; None for an anonymous viewer."""
+    if user is None or not getattr(user, "is_authenticated", False):
+        return None
+    memberships = UserGroups.query.filter_by(user_id=user.id).all()
+    picks = defaultdict(list)
+    if memberships:
+        for row in GroupLandingVisuals.query.filter(
+                GroupLandingVisuals.group_id.in_([m.group_id for m in memberships])).all():
+            picks[row.province].append(row)
+    return memberships, picks
+
+
+def landing_for(user, province, allowed, personal=True, inputs=None):
+    """What `province`'s page opens on for `user`: (visual name or None, landing). `allowed` is
+    the user's displayable_visuals for the province. In order:
+      1. their own starting chart, then their groups' picks (resolve_landing);
+      2. the site-wide flagged default, if they can see it;
+      3. the first top-level visual they can see, else the shallowest one (a degenerate menu with
+         no level-1 visual: never open straight into a deep drill child without its parent).
+    `personal=False` skips the user's own choice -- what the page would open on WITHOUT it, which
+    the account page shows as the "Default" option. `inputs` is landing_inputs(user), for a
+    caller resolving several pages."""
+    default, landing = resolve_landing(user, province, allowed, personal=personal, inputs=inputs)
+    if default is None:
+        default = next((v.name for v in allowed if v.is_default), None)
+    if default is None:
+        default = next((v.name for v in allowed if v.level == "1"), None)
+    if default is None and allowed:
+        default = min(allowed, key=lambda v: _menu_level(v) or 99).name
+    return default, landing
+
+
+def resolve_landing(user, province, allowed, personal=True, inputs=None):
+    """The starting chart set for `user` on `province` by themselves or their groups:
+    (visual name, landing). (None, None) when neither applies -- landing_for then falls back to
+    the site-wide default. `allowed` is the user's displayable_visuals for the province, and only
+    a level-1 visual in it ever counts: a choice or pick whose grant was removed, whose visibility
+    was lowered or whose data is gone is skipped, never served.
+
+    1. The user's OWN choice (UserLandingChoices, set on their account page from any chart they
+       can see) wins outright. Skipped when `personal` is False.
+    2. Otherwise their groups' picks (GroupLandingVisuals), ranked by the user's role in each
+       group (highest first), then by membership row order (oldest first); the top one applies.
+
+    `landing` is only non-None in case 2 when the groups picked DIFFERENT visuals: it is
+    {"options": [{group, visual, visual_id, label}], "active": visual name} -- one option per
+    visual (the best-ranked group stands for it), in rank order -- and makes the province page
+    show its one-time "which chart do you want to see first?" notice. Answering it stores the
+    user's own choice, after which this returns None for `landing`."""
+    if user is None or not getattr(user, "is_authenticated", False):
+        return None, None
+    entry_points = {v.id: v for v in allowed if v.level == "1"}
+    if personal:
+        choice = UserLandingChoices.query.filter_by(user_id=user.id, province=province).first()
+        if choice is not None and choice.visual_id in entry_points:
+            return entry_points[choice.visual_id].name, None
+
+    if inputs is None:
+        inputs = landing_inputs(user)
+    memberships, picks_by_province = inputs
+    if not memberships:
+        return None, None
+    picks = {row.group_id: entry_points[row.visual_id]
+             for row in picks_by_province.get(province, [])
+             if row.visual_id in entry_points}
+    if not picks:
+        return None, None
+
+    ranked = sorted((m for m in memberships if m.group_id in picks),
+                    key=lambda m: (-ROLE_HIERARCHY.get(m.role, -1), m.id))
+    by_visual = {}   # visual id -> the best-ranked group that picked it (insertion = rank order)
+    for membership in ranked:
+        by_visual.setdefault(picks[membership.group_id].id, membership.group_id)
+    top = picks[ranked[0].group_id]
+    if len(by_visual) == 1:
+        return top.name, None
+
+    group_names = dict(Groups.query.with_entities(Groups.id, Groups.name)
+                       .filter(Groups.id.in_(by_visual.values())).all())
+    options = [{"group": group_names.get(group_id),
+                "visual": entry_points[visual_id].name,
+                "visual_id": visual_id,
+                "label": entry_points[visual_id].menu_name or entry_points[visual_id].name}
+               for visual_id, group_id in by_visual.items()]
+    return top.name, {"options": options, "active": top.name}
 
 
 # --------------------------------------------------------------------------------------- #

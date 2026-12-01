@@ -33,9 +33,10 @@ function showFlash(text, category) {
 }
 
 // htmx 1.9 does not swap 4xx/5xx responses, so a failed hx-* request is a silent no-op unless the
-// page handles it. Pages whose actions answer API-style status codes (the Feedback inbox: a card
-// another admin already deleted -> 404, a failed commit -> 500) opt in with data-hx-flash-errors on
-// an ancestor; everything else keeps its own existing error handling.
+// page handles it. Pages whose actions can answer an error status opt in with data-hx-flash-errors
+// on an ancestor: the Feedback inbox (a card another admin already deleted -> 404, a failed commit
+// -> 500) and My account / confirm-email (rate-limited forms -> 429). Everything else keeps its
+// own existing error handling.
 document.body.addEventListener("htmx:responseError", (event) => {
   let elt = event.detail.elt;
   if (!elt || !elt.closest("[data-hx-flash-errors]")) return;
@@ -45,6 +46,8 @@ document.body.addEventListener("htmx:responseError", (event) => {
     text = "That item no longer exists. Reload the page to refresh the list.";
   } else if (status === 403) {
     text = "You don't have permission to do that.";
+  } else if (status === 429) {
+    text = "Too many attempts. Please wait a few minutes and try again.";
   } else {
     text = `That action failed (${status || "network error"}). Please try again.`;
   }
@@ -343,6 +346,152 @@ function feedbackSubmit(token) {
         showFeedbackError(alertContainer, (error && error.message) || GENERIC_FEEDBACK_ERROR);
       });
   }
+}
+
+// --- Show / hide password ---------------------------------------------------------------------
+// Every password-type field on the site (sign-in, invite, reset, the account page, and the
+// "your password" / "site admin key" confirmations in the admin modals) gets an eye button that
+// reveals what was typed. It is added here, once, rather than in each template: a field added
+// later gets it for free, including fields that arrive in an HTMX swap (modals, account tabs).
+function enhancePasswordFields(root) {
+  const scope = root && root.querySelectorAll ? root : document;
+  const fields = Array.from(scope.querySelectorAll('input[type="password"]'));
+  if (scope.matches && scope.matches('input[type="password"]')) fields.unshift(scope);
+  fields.forEach((input) => {
+    if (input.dataset.passwordToggle) return;
+    input.dataset.passwordToggle = "on";
+
+    // The button sits in an input group with the field. A Bootstrap ".invalid-feedback" message
+    // only shows as a LATER SIBLING of its field, so one that followed the field moves in too.
+    let group = input.parentElement;
+    if (!group.classList.contains("input-group")) {
+      const feedback = input.nextElementSibling;
+      group = document.createElement("div");
+      group.className = "input-group password-toggle-group";
+      input.parentElement.insertBefore(group, input);
+      group.appendChild(input);
+      if (feedback && feedback.classList.contains("invalid-feedback")) {
+        group.classList.add("has-validation");
+        group.appendChild(feedback);
+      }
+    }
+
+    // Name the button after the field's own label ("Show site admin key"), not just "password".
+    const label = input.id ? document.querySelector(`label[for="${CSS.escape(input.id)}"]`) : null;
+    const what = (label ? label.textContent.trim().toLowerCase() : "") || "password";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn btn-outline-secondary password-toggle"
+      + (input.classList.contains("form-control-sm") ? " btn-sm" : "");
+    const icon = document.createElement("i");
+    icon.className = "bi bi-eye";
+    icon.setAttribute("aria-hidden", "true");
+    button.appendChild(icon);
+    const show = (visible) => {
+      input.type = visible ? "text" : "password";
+      icon.className = visible ? "bi bi-eye-slash" : "bi bi-eye";
+      button.setAttribute("aria-pressed", visible ? "true" : "false");
+      button.setAttribute("aria-label", `${visible ? "Hide" : "Show"} ${what}`);
+      button.title = `${visible ? "Hide" : "Show"} ${what}`;
+    };
+    show(false);
+    button.addEventListener("click", () => show(input.type === "password"));
+    input.insertAdjacentElement("afterend", button);
+    input._hidePassword = () => show(false);
+  });
+}
+
+// A revealed field goes back to hidden when its form is sent, so the browser treats it as a
+// password again (autofill, "save password") and it is not left readable on screen.
+document.addEventListener("submit", (event) => {
+  if (!event.target || !event.target.querySelectorAll) return;
+  event.target.querySelectorAll("input[data-password-toggle]").forEach((input) => {
+    if (input._hidePassword) input._hidePassword();
+  });
+}, true);
+
+// --- "Manage data sources" modal (v1/partials/group_data_sources_modal.jinja) ----------------
+// Removing a data source from a group is two-step. The first Save that would detach one is held
+// here: the modal's warning lists what is about to go and the button becomes the confirmation.
+// The second press sends confirm_remove=1, which the route requires for any removal. Changing
+// a checkbox after the warning appeared is a new decision, so it asks again. A Save with nothing
+// changed is held too, with a notice. Locked (disabled) boxes are never counted as removals:
+// the server keeps those attached whatever is sent.
+function initSourceRemovalConfirm(root) {
+  if (!root || !root.querySelector) return;
+  const form = root.id === "group-sources-form" ? root : root.querySelector("#group-sources-form");
+  if (!form || form.dataset.removalConfirm) return;
+  form.dataset.removalConfirm = "on";
+
+  const checks = Array.from(form.querySelectorAll(".source-check"));
+  // Initial state so we can block a no-op submit and tell a removal from an addition
+  const initial = {};
+  checks.forEach((cb) => { initial[cb.value] = cb.checked; });
+
+  const warning = form.querySelector("#source-remove-warning");
+  const removeList = form.querySelector("#source-remove-list");
+  const submit = form.querySelector('button[type="submit"]');
+  const submitLabel = submit.textContent;
+  let armed = false;   // the removal warning is showing: the next submit is the confirmation
+
+  function disarm() {
+    armed = false;
+    if (warning) warning.classList.add("d-none");
+    submit.textContent = submitLabel;
+    submit.classList.remove("btn-danger");
+    submit.classList.add("btn-primary");
+  }
+  // Any change after the warning appeared is a new decision: ask again.
+  checks.forEach((cb) => cb.addEventListener("change", disarm));
+
+  form.addEventListener("htmx:configRequest", (event) => {
+    const changed = checks.some((cb) => cb.checked !== initial[cb.value]);
+    if (!changed) {
+      event.preventDefault();
+      const modalBody = form.querySelector(".modal-body");
+      if (!modalBody.querySelector(".no-change-alert")) {
+        const alert = document.createElement("div");
+        alert.className = "alert alert-warning alert-dismissible fade show no-change-alert";
+        alert.innerHTML = `No changes were made. <button type="button" class="btn-close" data-bs-dismiss="alert"></button>`;
+        modalBody.insertBefore(alert, modalBody.firstChild);
+      }
+      return;
+    }
+
+    const removing = checks.filter((cb) => initial[cb.value] && !cb.checked && !cb.disabled);
+    if (!removing.length || !warning) return;   // additions only: nothing to confirm
+    if (!armed) {
+      // First press: hold the request and show what is about to be removed.
+      event.preventDefault();
+      removeList.innerHTML = "";
+      removing.forEach((cb) => {
+        const li = document.createElement("li");
+        li.textContent = cb.dataset.sourceName;   // textContent: names are data
+        removeList.appendChild(li);
+      });
+      warning.classList.remove("d-none");
+      submit.textContent = removing.length === 1
+        ? "Yes, remove it" : `Yes, remove ${removing.length} data sources`;
+      submit.classList.remove("btn-primary");
+      submit.classList.add("btn-danger");
+      armed = true;
+      warning.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    // Second press: this is the confirmation the route requires.
+    event.detail.parameters["confirm_remove"] = "1";
+  });
+}
+
+// htmx:load fires for the page itself and for every piece of content swapped in afterwards.
+document.body.addEventListener("htmx:load", (event) => {
+  enhancePasswordFields(event.detail.elt);
+  initSourceRemovalConfirm(event.detail.elt);
+});
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", () => enhancePasswordFields(document));
+} else {
+  enhancePasswordFields(document);
 }
 
 // Watch for HTMX signals to know when to run the mobile nav and feedback init functions
