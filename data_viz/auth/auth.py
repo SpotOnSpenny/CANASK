@@ -2387,7 +2387,7 @@ def _account_mail_went_out(response):
     return bool(request_globals.get("account_mail_attempted"))
 
 
-def deliver_email_change_confirmation(activity_id, user_id, new_email):
+def deliver_email_change_confirmation(activity_id, user_id, new_email, session_version, old_email):
     """The worker's half of an email-change request (the send_email_change_confirmation task):
     if `new_email` is free, mail it the confirmation link; if it belongs to another account,
     send nothing. Either way the outcome goes into the request's own activity row
@@ -2396,12 +2396,21 @@ def deliver_email_change_confirmation(activity_id, user_id, new_email):
     Everything that differs between a free address and a taken one happens HERE, off the web
     request: the lookup, minting the token, and the call to the mail service. That is the point
     of running it in the background -- done inline, a free address answers a few hundred
-    milliseconds later than a taken one, which tells anyone timing it who has an account."""
+    milliseconds later than a taken one, which tells anyone timing it who has an account.
+
+    `session_version` and `old_email` are the account's as they were when the request was made.
+    The link is bound to them: a password change, or another email change being confirmed, is
+    how the owner cancels a change they did not ask for (it moves one of the two), and that must
+    work whether it lands before or AFTER this task runs. So if either has moved since the
+    request, nothing is sent -- a link minted now, from the account as it is now, would be a
+    fresh, valid one that the cancellation never touched."""
     user = db.session.get(User, user_id)
     row = db.session.get(UserActivity, activity_id)
     if user is None or row is None or user.status != User.STATUS_ACTIVE:
         return "skipped: account or request no longer there"
-    if User.query.filter(func.lower(User.email) == new_email.lower(), User.id != user.id).first():
+    if user.session_version != session_version or user.email.lower() != (old_email or "").lower():
+        outcome = "superseded before it was sent, nothing sent"
+    elif User.query.filter(func.lower(User.email) == new_email.lower(), User.id != user.id).first():
         outcome = "address already in use, nothing sent"
     else:
         link = (f"{current_app.config.get('PUBLIC_BASE_URL')}/v1/account/confirm-email/"
@@ -2500,7 +2509,10 @@ def account_request_email_change():
 
     request_globals.account_mail_attempted = True
     try:
-        send_email_change_confirmation.apply_async(args = [row.id, user.id, new_email], retry = False)
+        # The account's session version and address as they are now go with it: the worker
+        # sends the link only if they still hold when it gets there.
+        send_email_change_confirmation.apply_async(
+            args = [row.id, user.id, new_email, user.session_version, user.email], retry = False)
     except Exception:
         # The queue is down. The answer stays the same (the message below already covers "it
         # didn't arrive"); the audit row says what happened.

@@ -495,7 +495,7 @@ class TestRequestEmailChange:
         body = self._post(client, new).get_data(as_text=True)
         assert ses_outbox == []
         (row,) = _activity(user, "email_change_requested")
-        assert account_mail_queue.queued == [(row.id, user.id, new)]
+        assert account_mail_queue.queued == [(row.id, user.id, new, user.session_version, user.email)]
         assert row.details == f"Email change requested to {new} (queued)"
         assert "sent a confirmation link" in body
 
@@ -510,7 +510,9 @@ class TestRequestEmailChange:
         self._post(client, fresh)
         self._post(client, other.email)
         rows = sorted(_activity(user, "email_change_requested"), key=lambda row: row.id)
-        assert account_mail_queue.queued == [(rows[0].id, user.id, fresh), (rows[1].id, user.id, other.email)]
+        state = (user.session_version, user.email)
+        assert account_mail_queue.queued == [(rows[0].id, user.id, fresh, *state),
+                                             (rows[1].id, user.id, other.email, *state)]
         assert [row.details.rsplit(" (", 1)[1] for row in rows] == ["queued)", "queued)"]
 
     def test_the_worker_sends_to_a_free_address(self, client, db_session, login_as, ses_outbox,
@@ -533,6 +535,41 @@ class TestRequestEmailChange:
         self._post(client, other.email.upper())          # addresses match ignoring case
         (args,) = account_mail_queue.queued
         assert deliver_email_change_confirmation(*args) == "address already in use, nothing sent"
+        assert ses_outbox == []
+
+    def test_a_password_change_before_the_email_goes_out_cancels_it(self, client, db_session,
+                                                                    login_as, ses_outbox,
+                                                                    account_mail_queue):
+        """Changing your password is how you cancel an email change someone else started in
+        your account. That has to work even if the worker only gets to the email afterwards: a
+        link minted then, from the account as it is then, would be valid."""
+        account_mail_queue.deliver = False
+        user = login_as(make_user())
+        new = f"{unique('fresh')}@example.org"
+        self._post(client, new)
+        client.post("/v1/account/password", headers=HX,
+                    data={"current_password": TEST_PASSWORD, "new_password": NEW_PASSWORD,
+                          "confirm_password": NEW_PASSWORD})
+        (args,) = account_mail_queue.queued
+        assert deliver_email_change_confirmation(*args) == "superseded before it was sent, nothing sent"
+        assert ses_outbox == []
+        assert _activity(user, "email_change_requested")[0].details.endswith(
+            "(superseded before it was sent, nothing sent)")
+
+    def test_another_change_confirmed_first_cancels_one_still_in_the_queue(
+            self, client, db_session, login_as, ses_outbox, account_mail_queue):
+        user = login_as(make_user())
+        first = f"{unique('first')}@example.org"
+        self._post(client, first)                          # delivered straight away
+        link = _confirm_link(ses_outbox)
+        ses_outbox.clear()
+        account_mail_queue.deliver = False
+        self._post(client, f"{unique('second')}@example.org")   # still waiting in the queue
+        client.get(link)
+        client.post(CONFIRM_URL, headers=HX)               # the first one is confirmed
+        ses_outbox.clear()                                 # (its notice to the old address)
+        assert user.email == first
+        assert deliver_email_change_confirmation(*account_mail_queue.queued[-1]).startswith("superseded")
         assert ses_outbox == []
 
     def test_the_worker_skips_an_account_that_is_no_longer_active(self, client, db_session,
