@@ -10,6 +10,7 @@ from bcrypt import checkpw, gensalt, hashpw
 import jwt
 from flask_login import login_user, current_user, logout_user
 from flask_wtf.csrf import generate_csrf
+from markupsafe import escape
 from celery.result import AsyncResult
 from sqlalchemy import or_, and_, func, DateTime, cast as sql_cast, literal as sql_literal
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -2371,7 +2372,11 @@ def _read_email_change_token(token):
 
 def _send_account_email(to_address, subject, html_body, dev_note):
     """Send one account email. Under DEBUG (dev only) it goes to the server log INSTEAD of SES,
-    like the invite and reset links."""
+    like the invite and reset links.
+
+    `html_body` is HTML: the caller escapes every value it quotes (markupsafe.escape). An email
+    address may contain "&" and "#", and a mail client reads "&lt" or "&#60" as a character even
+    without the closing ";", so an unescaped address can be shown as a different one."""
     if current_app.config["DEBUG"]:
         current_app.logger.info("DEV %s for %s", dev_note, to_address)
         return True
@@ -2419,10 +2424,10 @@ def deliver_email_change_confirmation(activity_id, user_id, new_email, session_v
             sent = _send_account_email(
                 new_email, "Confirm your new CANASK email address",
                 f"""
-                <p>Someone signed in to the CANASK account <strong>{user.username}</strong> asked to
+                <p>Someone signed in to the CANASK account <strong>{escape(user.username)}</strong> asked to
                 change its email address to this one.</p>
-                <p><a href="{link}">Confirm the new email address</a>.</p>
-                <p>Or paste this link into your browser:<br>{link}</p>
+                <p><a href="{escape(link)}">Confirm the new email address</a>.</p>
+                <p>Or paste this link into your browser:<br>{escape(link)}</p>
                 <p>This link expires in {_format_duration(current_app.config["PASSWORD_RESET_EXPIRY"])}. If you
                 didn't ask for this, ignore this email and nothing will change.</p>
                 """,
@@ -2609,8 +2614,8 @@ def account_confirm_email(token = None):
         notified = _send_account_email(
             old_email, "Your CANASK email address was changed",
             f"""
-            <p>The email address on the CANASK account <strong>{user.username}</strong> was changed
-            from this address to <strong>{new_email}</strong>.</p>
+            <p>The email address on the CANASK account <strong>{escape(user.username)}</strong> was changed
+            from this address to <strong>{escape(new_email)}</strong>.</p>
             <p>If you made this change, you don't need to do anything.</p>
             <p>If you didn't, contact a CANASK site administrator right away.</p>
             """,

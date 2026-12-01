@@ -1047,6 +1047,72 @@ class TestConfirmEmailChange:
         assert user.email != "" and user.email.startswith("forged")
 
 
+class TestAccountEmailsEscapeWhatTheyQuote:
+    """Both account emails are HTML and quote values that came from a person. An email address
+    may contain "&" and "#", and a mail client reads "&lt" or "&#60" as a character even without
+    the closing ";", so an unescaped address can be SHOWN as a different one. That matters most
+    in the notice to the old address, which is how its owner learns where the account went."""
+
+    def _request(self, client, new_email):
+        return client.post("/v1/account/email", headers=HX,
+                           data={"new_email": new_email, "current_password": TEST_PASSWORD})
+
+    @pytest.mark.parametrize("local_part, escaped", [
+        ("{tag}&ltb", "{tag}&amp;ltb"),
+        ("{tag}&#60b", "{tag}&amp;#60b"),
+        ("{tag}'s", "{tag}&#39;s"),
+    ])
+    def test_the_notice_to_the_old_address_shows_the_new_one_as_typed(
+            self, client, db_session, login_as, ses_outbox, local_part, escaped):
+        user = login_as(make_user())
+        tag = unique("who")
+        new = f"{local_part.format(tag = tag)}@example.org"
+        self._request(client, new)
+        link = _confirm_link(ses_outbox)
+        ses_outbox.clear()
+        _confirm(client, link)
+        assert user.email == new
+        (notice,) = ses_outbox
+        assert f"{escaped.format(tag = tag)}@example.org" in notice.html
+        assert new not in notice.html
+
+    def test_the_notice_escapes_the_account_name(self, client, db_session, login_as, ses_outbox):
+        """A username can't be typed with these characters (validate_username), but the email
+        must not depend on every writer of the column having gone through that check."""
+        user = login_as(make_user())
+        self._request(client, f"{unique('fresh')}@example.org")
+        link = _confirm_link(ses_outbox)
+        ses_outbox.clear()
+        user.username = "<b>ann&co</b>"
+        db_session.flush()
+        _confirm(client, link)
+        (notice,) = ses_outbox
+        assert "&lt;b&gt;ann&amp;co&lt;/b&gt;" in notice.html
+        assert "<b>ann" not in notice.html
+
+    def test_the_confirmation_email_escapes_the_account_name(self, client, db_session, login_as,
+                                                             ses_outbox):
+        user = login_as(make_user())
+        user.username = "<b>ann&co</b>"
+        db_session.flush()
+        self._request(client, f"{unique('fresh')}@example.org")
+        (message,) = ses_outbox
+        assert "&lt;b&gt;ann&amp;co&lt;/b&gt;" in message.html
+        assert "<b>ann" not in message.html
+
+    def test_the_confirmation_link_still_works_after_escaping(self, client, db_session, login_as,
+                                                              ses_outbox):
+        """A token is letters, digits, "-", "_" and ".", so escaping must leave it untouched."""
+        user = login_as(make_user())
+        new = f"{unique('fresh')}@example.org"
+        self._request(client, new)
+        (message,) = ses_outbox
+        link = _confirm_link(ses_outbox)
+        assert message.html.count(link) == 2
+        _confirm(client, link)
+        assert user.email == new
+
+
 class TestSignInActivity:
     def _log(self, user, details, activity_type="authentication attempt", ip="203.0.113.7",
              when=None):
