@@ -187,5 +187,15 @@ def tier2(spec, new_path, new_until, new_hash, active):
                     results.append(CheckResult("settled_revisions", "warn",
                                                f"{_label(name)}: {ratio:.1f}% of settled values changed"))
 
+    if spec.contract and spec.contract.compare:
+        try:
+            lost = spec.contract.compare(active.path, new_path)
+        except Exception as exc:   # could not compare = could not rule a loss out: hold, don't publish
+            lost = [f"could not compare with the active version: {exc}"]
+        if lost:
+            results.extend(CheckResult("history", "fail", problem) for problem in lost)
+        else:
+            results.append(CheckResult("history", "pass", "nothing lost against the active version"))
+
     decision = "hold" if any(r.level == "fail" for r in results) else "ok"
     return Tier2Outcome(decision, results)

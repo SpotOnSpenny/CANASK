@@ -66,6 +66,26 @@ def active_run(key):
     return ScrapeRun.query.filter_by(source_key=key, is_active=True).first()
 
 
+def _seen_on(current):
+    """The newest source date already compared against the live version's content: its own
+    scraped_on, or that of a later run whose file turned out byte-identical to it (tier 2's
+    no_new_data, which keeps that run's scraped_on and hash). This is what a scraper's "anything
+    new?" check compares with -- without it, a publisher who re-stamps a source without changing it
+    (Open Ottawa republishes unchanged tables every week) would be re-pulled in full every night,
+    because the live version's own date never moves. Matching on the content hash keeps it right
+    after a rollback: only runs identical to what is live NOW count. Only real scrapes count: an
+    identical Upload is dated the day it was uploaded, which says nothing about the source."""
+    dates = [current.scraped_on]
+    if current.content_hash:
+        dates.append(db.session.query(db.func.max(ScrapeRun.scraped_on))
+                     .filter(ScrapeRun.source_key == current.source_key,
+                             ScrapeRun.status == ScrapeRun.STATUS_NO_NEW_DATA,
+                             ScrapeRun.trigger.in_((ScrapeRun.TRIGGER_SCHEDULE, ScrapeRun.TRIGGER_MANUAL)),
+                             ScrapeRun.content_hash == current.content_hash).scalar())
+    dates = [date for date in dates if date is not None]
+    return max(dates) if dates else None
+
+
 def _data_source_id(spec):
     row = DataSources.query.filter_by(name=spec.data_source_name).first()
     return row.id if row else None
@@ -158,7 +178,8 @@ def run_source(key, trigger, user_id=None, *, storage=None, lock=None):
             log_activity(user_id, "scrape_run_now", run.id, f"Run now: {key}")
         db.session.commit()
         current = active_run(key)
-        ctx = ScrapeContext(work_dir, ActiveMeta(current.data_until, current.scraped_on, current.s3_key) if current else None, None)
+        ctx = ScrapeContext(work_dir, ActiveMeta(current.data_until, _seen_on(current), current.s3_key) if current else None,
+                            None, fetch_active=store.get_to)
         try:
             result = registry.resolve_scrape(spec)(ctx)
         finally:
@@ -270,6 +291,12 @@ def _rebuild_v1(spec, run, store):
     # this function's commit has succeeded, in its own try/except that never touches run.status.
     from data_viz import generate_visuals as gv
     targets = registry.rebuild_targets(spec)
+    if not targets:
+        # A source collected ahead of its cleaner (no TARGET_SOURCES entry reads it): there is
+        # nothing to rebuild, so publishing only marks this file as the current version -- the
+        # caller's commit persists the flip. Never fall through with an empty list:
+        # export_data_to_db(only=[]) means EVERY target.
+        return
     work_dir = tempfile.mkdtemp(prefix=f"rebuild-{spec.key}-")
     try:
         for source in gv.sources_for_targets(targets):

@@ -6,8 +6,10 @@
   <div class="modal-body">
     <p>{{ copy }}</p>
     <p class="mb-1">Run #{{ run.id }} · data until <b>{{ run.data_until }}</b></p>
-    {% if action != "discard" %}<p class="mb-1">Rebuilds:</p>
-    <ul class="small">{% for t in targets %}<li>{{ t }}</li>{% endfor %}</ul>{% endif %}
+    {% if action != "discard" %}{% if targets %}<p class="mb-1">Rebuilds:</p>
+    <ul class="small">{% for t in targets %}<li>{{ t }}</li>{% endfor %}</ul>
+    {% else %}<p class="mb-1 small text-muted">Nothing is rebuilt: no visual reads this source yet.
+      This only sets which file is the current version.</p>{% endif %}{% endif %}
   </div>
   <div class="modal-footer"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
     <button class="btn {{ 'btn-danger' if action == 'discard' else 'btn-primary' }}">{{ action|capitalize }}</button></div>

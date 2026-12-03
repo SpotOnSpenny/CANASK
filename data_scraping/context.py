@@ -35,11 +35,21 @@ def _start_driver(download_dir):
 
 
 class ScrapeContext:
-    def __init__(self, work_dir, active, log):
+    def __init__(self, work_dir, active, log, fetch_active=None):
         self.work_dir = work_dir
         self.active = active
         self.log = log or logging.getLogger("data_scraping")
+        self._fetch_active = fetch_active   # injected (s3_key, dest_path) callable; no storage handle here
         self._driver = None
+
+    def fetch_active(self, dest_path):
+        """Download the live version's archived file to dest_path (a scraper that merges history into
+        the new file starts from it). Raises when there is no active version or no fetcher is wired."""
+        if self.active is None:
+            raise RuntimeError("no active version to fetch")
+        if self._fetch_active is None:
+            raise RuntimeError("this context has no fetcher for the active version")
+        self._fetch_active(self.active.s3_key, dest_path)
 
     @property
     def driver(self):

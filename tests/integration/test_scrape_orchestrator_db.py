@@ -100,6 +100,28 @@ class TestRunSource:
         run = _scrape_run(fake_env)
         assert run.status == "published" and run.is_active and fake_env.rebuilt == [run.id]
 
+    def test_scraper_can_fetch_the_active_file(self, fake_env):
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        _scrape_returns(fake_env.tmp, fx.good_rows(), D(2024, 12, 31))
+        first = _scrape_run(fake_env)
+        fetched = {}
+
+        def scrape(ctx):
+            dest = f"{ctx.work_dir}/active.csv"
+            ctx.fetch_active(dest)
+            fetched["bytes"] = open(dest, "rb").read()
+            return ScrapeResult.new_data(dest, D(2025, 12, 31), D(2026, 9, 24))
+        fx.FAKE_SCRAPE_RESULT["result"] = scrape
+        _scrape_run(fake_env)
+        assert fetched["bytes"] == open(fake_env.store._path(first.s3_key), "rb").read()
+
+    def test_first_scrape_has_no_active_file_to_fetch(self, fake_env):
+        def scrape(ctx):
+            ctx.fetch_active(f"{ctx.work_dir}/active.csv")
+        fx.FAKE_SCRAPE_RESULT["result"] = scrape
+        run = _scrape_run(fake_env)
+        assert run.status == "failed" and "no active version" in run.error
+
     def test_no_new_data_writes_row_without_archive(self, fake_env):
         fx.FAKE_SCRAPE_RESULT["result"] = lambda ctx: ScrapeResult.no_new_data("page date unchanged")
         run = _scrape_run(fake_env)
@@ -229,6 +251,123 @@ class TestPublish:
         run = orchestrator.publish_run(held.id, user.id, storage=fake_env.store)
         assert run.status == "publish_failed"
         assert UserActivity.query.filter_by(activity_type="scrape_publish_failed").count() == 1
+
+
+class TestSourceWithoutACleaner:
+    """A source collected ahead of its cleaner (the Ottawa sources): no TARGET_SOURCES entry reads
+    it, so publishing must only mark the file as the current version. These run the REAL
+    _rebuild_v1 (fake_env swaps it for a recorder) and fail if a rebuild is attempted --
+    export_data_to_db(only=[]) would mean every target."""
+
+    @pytest.fixture()
+    def no_rebuild(self, fake_env, monkeypatch):
+        from data_viz import generate_visuals as gv
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("export_data_to_db ran for a source no target reads")
+        monkeypatch.setattr(gv, "export_data_to_db", refuse)
+        monkeypatch.setitem(orchestrator.REBUILDERS, "v1", orchestrator._rebuild_v1)
+        assert registry.rebuild_targets(fake_env.spec) == []
+        return fake_env
+
+    def test_publish_activates_without_rebuilding(self, no_rebuild):
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        _scrape_returns(no_rebuild.tmp, fx.good_rows(), D(2024, 12, 31))
+        run = _scrape_run(no_rebuild)
+        assert run.status == "published" and run.is_active and run.error is None
+        assert orchestrator.active_run("fakeSource").id == run.id
+
+    def test_published_version_makes_an_identical_rescrape_no_new_data(self, no_rebuild):
+        # Without a published version every nightly run would be a "first version" and pile up held.
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        _scrape_returns(no_rebuild.tmp, fx.good_rows(), D(2024, 12, 31))
+        _scrape_run(no_rebuild)
+        assert _scrape_run(no_rebuild).status == "no_new_data"
+
+    def test_manual_publish_of_a_held_run(self, no_rebuild):
+        user = make_user(site_admin=True)
+        _scrape_returns(no_rebuild.tmp, fx.good_rows(), D(2024, 12, 31))
+        held = _scrape_run(no_rebuild)
+        assert held.status == "held"
+        run = orchestrator.publish_run(held.id, user.id, storage=no_rebuild.store)
+        assert run.status == "published" and run.is_active
+
+    def test_rollback_activates_the_target_without_rebuilding(self, no_rebuild):
+        user = make_user(site_admin=True)
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        _scrape_returns(no_rebuild.tmp, fx.good_rows(), D(2024, 12, 31))
+        first = _scrape_run(no_rebuild)
+        _scrape_returns(no_rebuild.tmp, fx.good_rows(extra_year="2025"), D(2025, 12, 31))
+        second = _scrape_run(no_rebuild)
+        assert second.is_active
+        log_row = orchestrator.rollback_source("fakeSource", first.id, user.id, storage=no_rebuild.store)
+        assert log_row.status == "published"
+        assert orchestrator.active_run("fakeSource").id == first.id
+
+
+class TestSeenOn:
+    """What a scraper's "anything new?" check is given as the live version's date. A publisher that
+    re-stamps a source without changing it must be pulled once, found identical, and then left alone
+    -- not pulled again every night because the live version's own date never moved."""
+
+    def _scrape(self, env, rows, scraped_on, until=D(2024, 12, 31), trigger="manual"):
+        seen = {}
+
+        def result(ctx):
+            seen["active"] = ctx.active
+            path = fx.write_csv(f"{ctx.work_dir}/out.csv", rows)
+            return ScrapeResult.new_data(path, until, scraped_on)
+        fx.FAKE_SCRAPE_RESULT["result"] = result
+        run = _scrape_run(env, trigger)
+        return run, seen.get("active")
+
+    def test_first_run_has_no_active_version(self, fake_env):
+        _, active = self._scrape(fake_env, fx.good_rows(), D(2026, 9, 1))
+        assert active is None
+
+    def test_live_version_date_is_passed_when_nothing_else_was_seen(self, fake_env):
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        self._scrape(fake_env, fx.good_rows(), D(2026, 9, 1))
+        _, active = self._scrape(fake_env, fx.good_rows(extra_year="2025"), D(2026, 9, 8), until=D(2025, 12, 31))
+        assert active.scraped_on == D(2026, 9, 1)
+
+    def test_an_identical_later_pull_moves_the_date_forward(self, fake_env):
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        first, _ = self._scrape(fake_env, fx.good_rows(), D(2026, 9, 1))
+        same, _ = self._scrape(fake_env, fx.good_rows(), D(2026, 9, 8))       # re-stamped, same content
+        assert same.status == "no_new_data" and same.scraped_on == D(2026, 9, 8)
+        _, active = self._scrape(fake_env, fx.good_rows(), D(2026, 9, 8))
+        assert active.scraped_on == D(2026, 9, 8)                            # the next check sees 09-08
+        assert db.session.get(ScrapeRun, first.id).scraped_on == D(2026, 9, 1)   # the live row is untouched
+
+    def test_a_held_newer_version_does_not_count(self, fake_env):
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        self._scrape(fake_env, fx.good_rows(), D(2026, 9, 1))
+        orchestrator.set_setting("fakeSource", "auto_publish", False, None)
+        held, _ = self._scrape(fake_env, fx.good_rows(extra_year="2025"), D(2026, 9, 8), until=D(2025, 12, 31))
+        assert held.status == "held"
+        _, active = self._scrape(fake_env, fx.good_rows(extra_year="2025"), D(2026, 9, 8), until=D(2025, 12, 31))
+        assert active.scraped_on == D(2026, 9, 1)     # still unpublished: keep pulling until someone decides
+
+    def test_after_a_rollback_only_pulls_identical_to_the_restored_version_count(self, fake_env):
+        user = make_user(site_admin=True)
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        first, _ = self._scrape(fake_env, fx.good_rows(), D(2026, 9, 1))
+        self._scrape(fake_env, fx.good_rows(extra_year="2025"), D(2026, 9, 8), until=D(2025, 12, 31))
+        self._scrape(fake_env, fx.good_rows(extra_year="2025"), D(2026, 9, 15), until=D(2025, 12, 31))   # identical to v2
+        orchestrator.rollback_source("fakeSource", first.id, user.id, storage=fake_env.store)
+        _, active = self._scrape(fake_env, fx.good_rows(extra_year="2025"), D(2026, 9, 15), until=D(2025, 12, 31))
+        assert active.scraped_on == D(2026, 9, 1)     # 09-15 was seen with v2's content, not the restored v1's
+
+    def test_an_identical_upload_does_not_count(self, fake_env):
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        first, _ = self._scrape(fake_env, fx.good_rows(), D(2026, 9, 1))
+        db.session.add(ScrapeRun(source_key="fakeSource", trigger=ScrapeRun.TRIGGER_UPLOAD,
+                                 status=ScrapeRun.STATUS_NO_NEW_DATA, content_hash=first.content_hash,
+                                 scraped_on=D(2026, 10, 1)))
+        db.session.commit()
+        _, active = self._scrape(fake_env, fx.good_rows(), D(2026, 9, 1))
+        assert active.scraped_on == D(2026, 9, 1)     # an upload's date is the day it was uploaded
 
 
 class TestPublishGuards:

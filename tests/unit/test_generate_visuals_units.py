@@ -1129,6 +1129,23 @@ class TestOutputDir:
         with gv.use_output_dir(str(tmp_path)), pytest.raises(FileNotFoundError):
             gv.export_data_to_db(only=["canada"], strict=True)
 
+    # Merge guard: _read_coroners_workbook has its own reader (not pull_data) and must read the
+    # ContextVar directory too -- a publish materializes the active BC Coroners file into a temp dir.
+    # Keep `folder = output_dir()` when merging other edits to that function.
+    def test_coroners_reader_uses_active_dir_when_empty(self, tmp_path):
+        with gv.use_output_dir(str(tmp_path)), pytest.raises(FileNotFoundError):
+            gv._read_coroners_workbook()
+
+    def test_coroners_reader_reads_from_active_dir(self, tmp_path):
+        from data_scraping.sources.bcCoronersReport import write_workbook
+        frame = pandas.DataFrame([["Fraser", "1"]], columns=["HA_Name", "2026"], dtype=object)
+        write_workbook(str(tmp_path / "20990101_20981201_bcCoronersReport.xlsx"),
+                       [("Unregulated Drug Deaths by Health Authority of Injury", frame)])
+        with gv.use_output_dir(str(tmp_path)):
+            workbook = gv._read_coroners_workbook()
+        assert workbook["date_updated"] == "January 01, 2099"
+        assert "Unregulated Drug Deaths by Health Authority of Injury" in workbook["frames"]
+
 
 class TestTargetSources:
     def test_every_v1_target_declares_sources(self):

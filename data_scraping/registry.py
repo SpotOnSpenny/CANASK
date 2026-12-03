@@ -80,6 +80,190 @@ INFOBASE_CONTRACT = FileContract(ext="csv", sheets={None: SheetContract(
 )})
 
 
+# BC Coroners' workbook is title-keyed, not column-keyed: the scraper writes one positional "Table N"
+# sheet per Power BI table, so the contract is the set of (title, grain) tables the cleaner reads
+# (read_tables in the scraper is the single reader). Each entry: (title, grain) -> min data rows;
+# minimums sit at or just under the current real workbook so a truncated scrape trips them.
+_CORONERS_HAS = ("Interior", "Fraser", "Vancouver Coastal", "Island", "Northern", "British Columbia")
+_CORONERS_MONTH_COLUMNS = 13   # the dashboard's rolling window; merge_monthly only ever adds to it
+
+
+def _coroners_required():
+    """(title, grain) -> min rows. The monthly-history titles are spelled once, in the scraper module
+    (imported lazily, like read_tables, so this module stays importable anywhere)."""
+    from data_scraping.sources import bcCoronersReport as bcc
+    required = {}
+    for title, rows in ((bcc.HA_COUNTS_TITLE, len(_CORONERS_HAS)), (bcc.HA_RATES_TITLE, len(_CORONERS_HAS)),
+                        (bcc.AGE_COUNTS_TITLE, 8), (bcc.AGE_RATES_TITLE, 5)):
+        required[(title, "year")] = rows
+        required[(title, "month")] = rows
+    for name in _CORONERS_HAS:
+        required[(f"{name} Health Authority: Unregulated Drug Deaths by Sex", "year")] = 3
+        required[(f"{name} Health Authority: Sex-Specific Unregulated Drug Death Rates per 100,000", "year")] = 2
+    required[("Unregulated Drug Deaths by Drug Types Relevant to Death", "year")] = 5
+    return required
+
+
+def _coroners_row_labels():
+    """Tables whose row labels are a fixed set (tier 2's row-drop check is skipped for this contract,
+    so a dropped region must be caught here, by name)."""
+    from data_scraping.sources import bcCoronersReport as bcc
+    return {(title, grain): _CORONERS_HAS
+            for title in (bcc.HA_COUNTS_TITLE, bcc.HA_RATES_TITLE) for grain in ("year", "month")}
+
+
+def _coroners_cell_problem(value):
+    """None for a number, a percentage string ("28.6%", how the drug-types table ships) or a blank
+    cell, else what is wrong with it. A thousands separator ("1,234") is a problem: the cleaner's
+    _coroners_clean_cell does not strip commas, so it would read the cell as a silent gap."""
+    if value is None or (isinstance(value, float) and value != value):
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return None
+    text = str(value).replace("\xa0", " ").strip()
+    if not text:
+        return None
+    if "," in text:
+        return f"{text!r} (thousands separator -- the cleaner would read it as a gap)"
+    try:
+        float(text.removesuffix("%"))
+    except ValueError:
+        return repr(text)
+    return None
+
+
+def coroners_problems(tables):
+    """Every tier-1 problem (strings; empty = pass) in a BC Coroners table set -- {(title, grain):
+    frame} as read_tables() returns for a workbook or index_tables() for a fresh scrape: a required
+    (title, grain) table that is missing (or present but with headers that parse as neither "YYYY"
+    nor "YYYY Mon"), too few rows, a missing fixed row label (a health authority), a month table with
+    under 13 month columns, or a data cell that is neither numeric nor blank. Pure: no file I/O, and
+    no Selenium (the scraper module it reads titles from imports that lazily)."""
+    problems = []
+    row_labels = _coroners_row_labels()
+    for (title, grain), min_rows in _coroners_required().items():
+        frame = tables.get((title, grain))
+        if frame is None:
+            other = sorted({g for t, g in tables if t == title} - {grain}, key=str)
+            hint = (f" (found with grain {other[0]!r} -- headers do not parse as years or 'YYYY Mon')"
+                    if other else "")
+            problems.append(f"missing {grain} table '{title}'{hint}")
+            continue
+        if len(frame) < min_rows:
+            problems.append(f"{grain} table '{title}': {len(frame)} rows, expected at least {min_rows}")
+        expected = row_labels.get((title, grain), ())
+        present = {str(label).replace("\xa0", " ").strip() for label in frame.iloc[:, 0]}
+        for label in expected:
+            if label not in present:
+                problems.append(f"{grain} table '{title}': missing row '{label}'")
+        if grain == "month" and frame.shape[1] - 1 < _CORONERS_MONTH_COLUMNS:
+            problems.append(f"month table '{title}': {frame.shape[1] - 1} month columns, "
+                            f"expected at least {_CORONERS_MONTH_COLUMNS}")
+        bad = [(column, text) for column in frame.columns[1:] for text in
+               (_coroners_cell_problem(v) for v in frame[column]) if text]
+        if bad:
+            examples = ", ".join(f"{text} in '{column}'" for column, text in bad[:3])
+            problems.append(f"{grain} table '{title}': {len(bad)} non-numeric cell(s), e.g. {examples}")
+    return problems
+
+
+def _coroners_validate(path):
+    """Tier-1 check for the BC Coroners workbook: raises one ValueError listing every
+    coroners_problems() of the file as read_tables() reads it.
+
+    The scraper also runs coroners_problems() on the FRESH tables before merging history
+    (bcCoronersReport.fresh_problems): this post-merge check alone cannot see a row the fresh scrape
+    lost, because the merge back-fills it from the previous version. Trade-off: because this is a
+    `custom` contract, tier 2 skips its row-drop/revision checks (they need column-keyed frames);
+    the hash and data_until checks still apply. For SCHEDULED scrapes monthly history only grows by
+    construction (merge_monthly) and a vanished table is a reject (here, and in accumulate_history),
+    so a silent shrink is covered there -- but an Upload skips the merge, so an uploaded raw
+    13-month workbook replaces the accumulated history unchecked (see the warning in
+    bcCoronersReport's module docstring). Lazy import keeps Selenium-free web images importing this
+    module."""
+    from data_scraping.sources.bcCoronersReport import read_tables
+    problems = coroners_problems(read_tables(path))
+    if problems:
+        raise ValueError("BC Coroners workbook: " + "; ".join(problems))
+
+
+# Ottawa Public Health's weekly ED visits + deaths, as the scraper's tidy file (week_start, measure,
+# count -- see data_scraping/sources/onOttawaPublicHealth.py). A week with no row is a gap, so
+# min_rows sits under today's ~507 rather than at weeks x measures. Recent weeks are revised as
+# suspected cases are confirmed; the newest 12 are treated as unsettled.
+OTTAWA_OPH_CONTRACT = FileContract(ext="csv", sheets={None: SheetContract(
+    required={"week_start": "date", "measure": "text", "count": "number"},
+    known_values={"measure": frozenset({"ed_visits", "deaths"})},
+    min_rows=450,
+    revision=RevisionConfig(period_column="week_start", value_column="count", key_columns=("measure",),
+                            recent_periods=12),
+)})
+
+# Ottawa Police's overdose calls line list (one row per call, 2017 on; ~6,800 rows today). No
+# revision config: a call has no key to compare across versions (OBJECTID is unstable and dropped).
+OTTAWA_POLICE_CONTRACT = FileContract(ext="csv", sheets={None: SheetContract(
+    required={"reported_date": "date", "day_of_week": "text", "year": "number", "narcan_administered": "text"},
+    known_values={"narcan_administered": frozenset({"Yes", "No", "N/A"})},
+    min_rows=6000,
+)})
+
+
+# Open Ottawa's slower tables as one workbook, a sheet per table (the scraper's TABLES is the field
+# mapping -- data_scraping/sources/onOttawaOpenData.py). Minimums sit just under today's row counts
+# so a truncated table trips them; "number" columns may be blank where the source suppresses.
+_NEIGHBOURHOOD = {"years": "text", "neighbourhood_id": "number", "neighbourhood_name": "text",
+                  "yearly_average": "number", "rate_per_100k": "number"}
+_MENTAL_HEALTH_RATES = (
+    *(f"any_condition_rate{suffix}" for suffix in ("", "_lb95", "_ub95", "_05_14", "_15_24", "_25_44", "_45_64",
+                                                   "_65_plus")),
+    *(f"self_harm_rate{suffix}" for suffix in ("", "_lb95", "_ub95", "_female_05_14", "_female_15_24",
+                                               "_female_25_plus", "_male_05_14", "_male_15_24", "_male_25_plus")),
+)
+OTTAWA_OPEN_DATA_CONTRACT = FileContract(ext="xlsx", sheets={
+    "confirmed_opioid_ed_visits": SheetContract(
+        required={"month": "text", "visits": "number"}, min_rows=60,
+        revision=RevisionConfig(period_column="month", value_column="visits", key_columns=(), recent_periods=6)),
+    "confirmed_opioid_deaths": SheetContract(
+        required={"quarter": "text", "deaths": "number"}, min_rows=28,
+        revision=RevisionConfig(period_column="quarter", value_column="deaths", key_columns=(), recent_periods=4)),
+    "ed_visits_by_neighbourhood": SheetContract(required={**_NEIGHBOURHOOD, "visits": "number"}, min_rows=100),
+    "opioid_deaths_by_neighbourhood": SheetContract(required={**_NEIGHBOURHOOD, "deaths": "number"}, min_rows=80),
+    "recovered_needles": SheetContract(
+        required={"source": "text", "month": "text", "needles": "number", "glass_pipes": "number",
+                  "intersection": "text", "longitude": "number", "latitude": "number", "ward_id": "number",
+                  "ward_name": "text", "neighbourhood_id": "number", "neighbourhood_name": "text"},
+        known_values={"source": frozenset({"City Staff", "Needle Hunters", "Residents/Businesses"})},
+        min_rows=10000),
+    "needle_drop_boxes": SheetContract(
+        required={"source": "text", "month": "text", "weight_kg": "number", "estimated_needles": "number"},
+        known_values={"source": frozenset({"Needle Drop Box"})}, min_rows=55),
+    "mental_health_ed_rates": SheetContract(
+        required={"year": "number", **{column: "number" for column in _MENTAL_HEALTH_RATES}}, min_rows=12),
+})
+
+# Ottawa Paramedic Service overdose calls as the OPH dashboard shows them, history merged across
+# scrapes (data_scraping/sources/onOttawaParamedic.py). The weekly sheet starts at the dashboard's
+# ~52-week window and only grows; blank calls / rate cells are the dashboard's suppression.
+OTTAWA_PARAMEDIC_CONTRACT = FileContract(ext="xlsx", sheets={
+    "weekly": SheetContract(
+        required={"week_start": "date", "calls": "number"}, min_rows=40,
+        revision=RevisionConfig(period_column="week_start", value_column="calls", key_columns=(), recent_periods=8)),
+    "monthly": SheetContract(required={"month": "text", "calls": "number"}, min_rows=12),
+    "neighbourhoods": SheetContract(
+        required={"period_start": "text", "period_end": "text", "neighbourhood_id": "number",
+                  "neighbourhood_name": "text", "calls": "number", "rate_per_100k": "number"}, min_rows=100),
+})
+
+
+def _coroners_history_compare(active_path, candidate_path):
+    """Tier 2 for the BC Coroners workbook: what the candidate would lose or rewrite of the monthly
+    history the live version holds (bcCoronersReport.history_losses). The dashboard shows a rolling
+    13 months, so a raw workbook -- an Upload, a manual run without --history -- would otherwise
+    replace everything older; with this it is HELD for a person to decide."""
+    from data_scraping.sources.bcCoronersReport import history_losses, read_tables
+    return history_losses(read_tables(active_path), read_tables(candidate_path))
+
+
 # Contracts for the not-yet-onboarded sources are added in their rollout task (see the plan's
 # per-source checklist); until then contract=None and the page shows "Not onboarded".
 SOURCES = {spec.key: spec for spec in (
@@ -97,12 +281,38 @@ SOURCES = {spec.key: spec for spec in (
     SourceSpec("onODPRN", "Ontario ODPRN", "v1", "Ontario Drug Policy Research Network (ODPRN)", 31),
     SourceSpec("bcDrugSense", "BC DrugSense", "v1", "British Columbia Centre for Substance Use (BCCSU)", 14),
     SourceSpec("skPubCentre", "Saskatchewan Coroners", "v1", "Saskatchewan Coroners Service", 92),
-    SourceSpec("bcCoronersReport", "BC Coroners", "v1", "BC Coroners Service", 31, time_limit=1800),
+    SourceSpec("bcCoronersReport", "BC Coroners", "v1", "BC Coroners Service", 31, time_limit=1800,
+               scrape="data_scraping.sources.bcCoronersReport:scrape",
+               contract=FileContract(ext="xlsx", custom=_coroners_validate, compare=_coroners_history_compare)),
     SourceSpec("drugChecking", "Drug checking (harmonized)", "v1",
                "Pan-Canadian Drug Checking Data Harmonization", 92, contract=DRUGCHECK_CONTRACT),
     SourceSpec("nationalDAS", "Health Canada DAS", "das",
                "Health Canada Drug Analysis Service", 31, time_limit=1800,
                contract=FileContract(ext="xlsx", custom=_das_validate)),
+    # The two Ottawa sources are collected ahead of their cleaner: no TARGET_SOURCES entry reads them
+    # yet, so publishing one only marks the file as the current version (orchestrator._rebuild_v1).
+    # Weekly history only grows, hence the tight row-drop limit; 10 days = a weekly cycle + slack.
+    SourceSpec("onOttawaPublicHealth", "Ottawa Public Health (ED visits + deaths)", "v1",
+               "Ottawa Public Health", 10, time_limit=300,
+               scrape="data_scraping.sources.onOttawaPublicHealth:scrape",
+               contract=OTTAWA_OPH_CONTRACT, thresholds=Thresholds(row_drop_pct=1.0)),
+    # Refreshed about once a year, so most nightly runs are one metadata request and "no new data".
+    SourceSpec("onOttawaPolice", "Ottawa Police overdose calls", "v1",
+               "Ottawa Police Service", 400, time_limit=300,
+               scrape="data_scraping.sources.onOttawaPolice:scrape",
+               contract=OTTAWA_POLICE_CONTRACT),
+    # Seven Open Ottawa tables in one workbook. Some are republished weekly with the same content,
+    # so most pulls end as "no new data"; the newest real change arrives monthly at most.
+    SourceSpec("onOttawaOpenData", "Open Ottawa substance use tables", "v1",
+               "Ottawa Public Health", 45, time_limit=600,
+               scrape="data_scraping.sources.onOttawaOpenData:scrape",
+               contract=OTTAWA_OPEN_DATA_CONTRACT),
+    # Read from OPH's public Power BI dashboard (the Paramedic Service owns the data; it is not on
+    # Open Ottawa). Never Upload a raw workbook here: only scrape() merges the accumulated history.
+    SourceSpec("onOttawaParamedic", "Ottawa paramedic overdose calls (OPH dashboard)", "v1",
+               "Ottawa Paramedic Service", 10, time_limit=300,
+               scrape="data_scraping.sources.onOttawaParamedic:scrape",
+               contract=OTTAWA_PARAMEDIC_CONTRACT, thresholds=Thresholds(row_drop_pct=1.0)),
 )}
 
 

@@ -31,6 +31,9 @@ class FileContract:
     sheets: dict = field(default_factory=dict)   # sheet name -> SheetContract; None = the CSV itself
     normalize: Callable | None = None     # frame -> frame, applied before column checks (header renames)
     custom: Callable | None = None        # path -> None, raises ValueError on a structural problem (DAS)
+    # (active path, candidate path) -> [problem, ...]: what the candidate would lose against the live
+    # version. Tier 2 HOLDS a candidate with any (BC Coroners: accumulated monthly history).
+    compare: Callable | None = None
 
 
 def read_frames(path, contract):

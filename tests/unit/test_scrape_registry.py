@@ -81,3 +81,23 @@ def test_context_driver_is_lazy_and_closed(monkeypatch, tmp_path):
     ctx.driver
     ctx.close()
     assert started == ["start", "quit"]
+
+
+def test_context_fetch_active_passes_active_key_and_dest(tmp_path):
+    import datetime as dt
+    import pytest
+    from data_scraping import context
+    calls = []
+    active = context.ActiveMeta(dt.date(2025, 1, 1), dt.date(2025, 2, 1), "scrapes/k/1_a_b_k.xlsx")
+    ctx = context.ScrapeContext(str(tmp_path), active, None, fetch_active=lambda key, dest: calls.append((key, dest)))
+    ctx.fetch_active("/tmp/dest.xlsx")
+    assert calls == [("scrapes/k/1_a_b_k.xlsx", "/tmp/dest.xlsx")]
+
+    no_active = context.ScrapeContext(str(tmp_path), None, None, fetch_active=lambda *a: calls.append(a))
+    with pytest.raises(RuntimeError, match="no active version"):
+        no_active.fetch_active("/tmp/dest.xlsx")
+    assert len(calls) == 1
+
+    unwired = context.ScrapeContext(str(tmp_path), active, None)
+    with pytest.raises(RuntimeError, match="no fetcher"):
+        unwired.fetch_active("/tmp/dest.xlsx")
