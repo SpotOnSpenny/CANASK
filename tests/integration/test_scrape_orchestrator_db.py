@@ -604,6 +604,47 @@ class TestReport:
         report.send_nightly_report(now=datetime.datetime(2026, 9, 25, 12, 0))
         assert len(sent) == 1 and "nothing ran" in sent[0][2].lower()
 
+    def test_a_restricted_source_is_left_out_for_admins_outside_its_agreement(self, db_session, monkeypatch):
+        # The report carries every source's status and check messages (row counts). An admin who may
+        # not see a restricted source gets a copy without it; an admin in the holding group gets it all.
+        from data_scraping import report
+        from tests.factories import add_membership, make_restricted_source
+        spec = registry.get_source("drugChecking")
+        _, group = make_restricted_source(name=spec.data_source_name)
+        inside = make_user(site_admin=True); inside.data_report_subscribed = True
+        outside = make_user(site_admin=True); outside.data_report_subscribed = True
+        add_membership(inside, group)
+        now = datetime.datetime(2026, 9, 25, 12, 0)
+        db.session.add(ScrapeRun(source_key="drugChecking", trigger="upload", status="held",
+                                 started_at=now - datetime.timedelta(hours=2), finished_at=now - datetime.timedelta(hours=1),
+                                 check_results=[{"check": "row_count", "level": "fail", "message": "rows dropped 4812 -> 12"}]))
+        db.session.flush()
+        sent = {}
+        monkeypatch.setattr(report, "send_ses_email", lambda to, subject, html: sent.update({tuple(to): (subject, html)}) or True)
+        assert report.send_nightly_report(now=now) == "sent to 2"
+        assert set(sent) == {(inside.email,), (outside.email,)}          # two emails, never one shared one
+        full, trimmed = sent[(inside.email,)], sent[(outside.email,)]
+        assert spec.label in full[1] and "4812" in full[1] and "1 issue" in full[0]
+        assert spec.label not in trimmed[1] and "4812" not in trimmed[1] and "0 issues" in trimmed[0]
+        assert registry.get_source("bcDrugSense").label in trimmed[1]    # the rest of the report is intact
+
+    def test_without_a_restricted_source_everyone_shares_one_email(self, db_session, monkeypatch):
+        from data_scraping import report
+        sent = []
+        monkeypatch.setattr(report, "send_ses_email", lambda to, subject, html: sent.append(to) or True)
+        for _ in range(3):
+            make_user(site_admin=True).data_report_subscribed = True
+        db.session.flush()
+        assert report.send_nightly_report(now=datetime.datetime(2026, 9, 25, 12, 0)) == "sent to 3"
+        assert len(sent) == 1 and len(sent[0]) == 3
+
+    def test_a_failed_send_is_reported(self, db_session, monkeypatch):
+        from data_scraping import report
+        monkeypatch.setattr(report, "send_ses_email", lambda to, subject, html: False)
+        make_user(site_admin=True).data_report_subscribed = True
+        db.session.flush()
+        assert report.send_nightly_report(now=datetime.datetime(2026, 9, 25, 12, 0)) == "SES send failed for 1 of 1 (see logs)"
+
     def test_collect_sections(self, fake_env):
         orchestrator.set_setting("fakeSource", "auto_publish", True, None)
         _scrape_returns(fake_env.tmp, fx.good_rows(), D(2024, 12, 31))

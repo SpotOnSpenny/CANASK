@@ -1,13 +1,13 @@
 """scrape runs, source settings, report subscription
 
 Revision ID: c4e7a1d9b2f6
-Revises: 8e1f4a2b7c30
+Revises: c2f8a5d9e3b1
 """
 from alembic import op
 import sqlalchemy as sa
 
 revision = 'c4e7a1d9b2f6'
-down_revision = '8e1f4a2b7c30'
+down_revision = 'c2f8a5d9e3b1'
 branch_labels = None
 depends_on = None
 

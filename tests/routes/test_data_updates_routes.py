@@ -7,7 +7,8 @@ import pytest
 from data_scraping import orchestrator, registry
 from data_viz.database import db
 from data_viz.database.models import ScrapeRun, UserActivity
-from tests.factories import make_user, make_group, add_membership, make_data_source, grant_data_source, make_visual
+from tests.factories import (make_user, make_group, add_membership, make_data_source, grant_data_source,
+                             make_restricted_source, make_visual)
 
 PAGE = "/v1/admin/data-updates"
 HX = {"HX-Request": "true"}
@@ -318,3 +319,88 @@ class TestDecisions:
         held = _run(status="held", error=None)
         html = client.get(f"{PAGE}/runs/{held.id}/confirm/publish", headers=HX).get_data(as_text=True)
         assert "british-columbia" in html
+
+
+class TestRestrictedSource:
+    """A source under a data sharing agreement (drug checking): a site admin outside the agreement
+    must not see its runs or act on it here -- the run log carries row counts, check messages and
+    tracebacks about the data. Membership of a group that holds the source is what lets them in."""
+    KEY = "drugChecking"
+
+    @pytest.fixture()
+    def restricted(self, db_session):
+        source, group = make_restricted_source(name=registry.get_source(self.KEY).data_source_name)
+        return source, group
+
+    def _member_admin(self, group):
+        admin = make_user(site_admin=True)
+        add_membership(admin, group)
+        return admin
+
+    def test_outside_admin_does_not_see_the_source_or_its_runs(self, client, login_as, restricted):
+        _run(key=self.KEY, error="Traceback: 4812 samples")
+        _run(key="bcDrugSense", error="Traceback: other source")
+        login_as(make_user(site_admin=True))
+        page = client.get(PAGE, headers=HX).get_data(as_text=True)
+        assert registry.get_source(self.KEY).label not in page
+        assert registry.get_source("bcDrugSense").label in page          # everything else is unchanged
+        assert 'name="field" value="auto_publish"' in page
+        runs = client.get(f"{PAGE}/runs", headers=HX).get_data(as_text=True)
+        assert "4812 samples" not in runs and "other source" in runs
+        assert f'value="{self.KEY}"' not in page                          # not in the source filter either
+
+    def test_outside_admin_cannot_open_one_of_its_runs(self, client, login_as, restricted):
+        run = _run(key=self.KEY, error="Traceback: 4812 samples")
+        login_as(make_user(site_admin=True))
+        assert client.get(f"{PAGE}/runs/{run.id}", headers=HX).status_code == 403
+
+    def test_outside_admin_cannot_act_on_the_source(self, client, login_as, restricted, queued, local_store):
+        login_as(make_user(site_admin=True))
+        base = f"{PAGE}/sources/{self.KEY}"
+        assert client.post(f"{base}/settings", data={"field": "auto_publish", "value": "1"}, headers=HX).status_code == 403
+        assert client.post(f"{base}/run", headers=HX).status_code == 403
+        assert client.get(f"{base}/upload", headers=HX).status_code == 403
+        upload = client.post(f"{base}/upload", headers=HX, content_type="multipart/form-data",
+                             data={"data_until": "2026-08-13", "file": (io.BytesIO(b"x"), "f.xlsx")})
+        assert upload.status_code == 403
+        assert queued == [] and ScrapeRun.query.filter_by(source_key=self.KEY).count() == 0
+        assert orchestrator.settings_for(self.KEY).auto_publish is False
+
+    def test_outside_admin_cannot_decide_its_runs(self, client, login_as, restricted, queued):
+        held = _run(key=self.KEY, status="held", error=None)
+        old = _run(key=self.KEY, status="published", error=None)
+        _run(key=self.KEY, status="published", error=None).is_active = True
+        db.session.flush()
+        login_as(make_user(site_admin=True))
+        for action in ("publish", "discard"):
+            assert client.post(f"{PAGE}/runs/{held.id}/{action}", headers=HX).status_code == 403
+            assert client.get(f"{PAGE}/runs/{held.id}/confirm/{action}", headers=HX).status_code == 403
+        assert client.post(f"{PAGE}/runs/{old.id}/rollback", headers=HX).status_code == 403
+        assert queued == [] and held.status == "held"
+
+    def test_admin_in_the_holding_group_keeps_everything(self, client, login_as, restricted, queued):
+        _, group = restricted
+        _run(key=self.KEY, error="Traceback: 4812 samples")
+        held = _run(key=self.KEY, status="held", error=None)
+        admin = login_as(self._member_admin(group))
+        page = client.get(PAGE, headers=HX).get_data(as_text=True)
+        assert registry.get_source(self.KEY).label in page
+        assert "4812 samples" in client.get(f"{PAGE}/runs", headers=HX).get_data(as_text=True)
+        assert client.post(f"{PAGE}/sources/{self.KEY}/settings", data={"field": "auto_publish", "value": "1"},
+                           headers=HX).status_code == 200
+        assert client.post(f"{PAGE}/runs/{held.id}/publish", headers=HX).status_code == 200
+        assert queued == [("publish_run_task", held.id, admin.id)]
+
+    def test_outside_admin_still_has_the_page_and_the_nav_link(self, client, login_as, restricted):
+        login_as(make_user(site_admin=True))
+        assert PAGE in client.get("/").get_data(as_text=True)            # full page: the menu is rendered
+        assert client.post(f"{PAGE}/subscription", data={"subscribed": "1"}, headers=HX).status_code == 200
+
+    def test_an_unrestricted_source_with_the_same_setup_is_untouched(self, client, login_as):
+        # no agreement in play: a site admin sees and controls every source, as before
+        source = make_data_source(name=registry.get_source(self.KEY).data_source_name)
+        grant_data_source(make_group(), source)
+        _run(key=self.KEY, error="Traceback: 4812 samples")
+        login_as(make_user(site_admin=True))
+        assert registry.get_source(self.KEY).label in client.get(PAGE, headers=HX).get_data(as_text=True)
+        assert "4812 samples" in client.get(f"{PAGE}/runs", headers=HX).get_data(as_text=True)

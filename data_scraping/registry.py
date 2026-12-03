@@ -333,6 +333,22 @@ def resolve_scrape(spec):
     return getattr(importlib.import_module(module), func)
 
 
+def keys_outside_agreements(user):
+    """The registered sources `user` must not see or act on, even as a site admin: those whose data
+    source is restricted (covered by a data sharing agreement) while the user is in no group that
+    holds it -- see data_viz/auth/restricted.py. Empty when nothing is restricted or the user is
+    covered for everything. Matched by DataSources name, which is how a SourceSpec names its source;
+    a source with no DataSources row yet cannot be restricted."""
+    from data_viz.auth.restricted import uncovered_source_ids
+    from data_viz.database import db
+    from data_viz.database.models import DataSources
+    uncovered = uncovered_source_ids(user)
+    if not uncovered:
+        return frozenset()
+    names = {name for (name,) in db.session.query(DataSources.name).filter(DataSources.id.in_(uncovered))}
+    return frozenset(key for key, spec in SOURCES.items() if spec.data_source_name in names)
+
+
 def rebuild_targets(spec):
     from data_viz.generate_visuals import targets_for_source
     return targets_for_source(spec.key)

@@ -242,7 +242,6 @@
         {% endif %}
         {% endif %}
         {% if data_updates_visible %}
-        {% if not nav_perms.manage_users %}<h2 class="nav-title">Account</h2>{% endif %}
         <a href="/v1/admin/data-updates" hx-get="/v1/admin/data-updates" hx-trigger="click" hx-target="#content-div"
             hx-swap="innerHTML swap:1s settle:1s" hx-push-url="/v1/admin/data-updates" class="mobile-nav-link htmx-element">
             Data Updates

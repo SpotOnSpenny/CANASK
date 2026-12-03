@@ -33,7 +33,10 @@ def visible_source_keys(user):
     if not getattr(user, "is_authenticated", False):
         return []
     if user.site_admin:
-        return list(registry.SOURCES)
+        # A restricted source (data sharing agreement) is invisible here to a site admin outside its
+        # agreement: its run log carries row counts, check messages and tracebacks about the data.
+        hidden = registry.keys_outside_agreements(user)
+        return [key for key in registry.SOURCES if key not in hidden]
     names = {spec.data_source_name: key for key, spec in registry.SOURCES.items()}
     rows = DataSources.query.filter(DataSources.name.in_(names)).all()
     return [names[row.name] for row in rows if can_manage_source(user, row.id)]
@@ -49,8 +52,13 @@ def _render(template, **context):
     return render_template("base.jinja", include_partials="index", dash_template=template, **context)
 
 
-def _require_site_admin():
+def _require_site_admin(key=None):
+    """403 unless a site admin is signed in. With `key`, also 403 when that source is restricted and
+    this admin is outside its agreement: every route that acts on one source or one of its runs
+    (settings, Run now, Upload, Publish, Discard, Roll back) passes it."""
     if not current_user.site_admin:
+        abort(403)
+    if key is not None and key in registry.keys_outside_agreements(current_user):
         abort(403)
 
 
@@ -74,7 +82,7 @@ def handle_upload_too_large(error):
     if request.endpoint != "data_updates.upload" or not getattr(current_user, "site_admin", False):
         return error
     spec = _spec_or_404(request.view_args.get("key")) if request.view_args else None
-    if spec is None or not registry.onboarded(spec):
+    if spec is None or not registry.onboarded(spec) or spec.key in registry.keys_outside_agreements(current_user):
         return error
     limit_mb = current_app.config["SCRAPE_UPLOAD_MAX_BYTES"] // (1024 * 1024)
     return _modal_error_response(spec, f"That file is larger than the {limit_mb} MB upload limit.")
@@ -158,7 +166,7 @@ def _rollback_ids(keys, is_admin):
 @data_updates_blueprint.route("/v1/admin/data-updates/sources/<key>/settings", methods=["POST"])
 @require_auth
 def update_setting(key):
-    _require_site_admin()
+    _require_site_admin(key)
     spec = _spec_or_404(key)
     if spec is None:
         return "", 404
@@ -194,7 +202,7 @@ def _run_or_404(run_id):
 @data_updates_blueprint.route("/v1/admin/data-updates/sources/<key>/run", methods=["POST"])
 @require_auth
 def run_now(key):
-    _require_site_admin()
+    _require_site_admin(key)
     spec = _spec_or_404(key)
     if spec is None:
         return "", 404
@@ -208,7 +216,7 @@ def run_now(key):
 @data_updates_blueprint.route("/v1/admin/data-updates/sources/<key>/upload", methods=["GET", "POST"])
 @require_auth
 def upload(key):
-    _require_site_admin()
+    _require_site_admin(key)
     spec = _spec_or_404(key)
     if spec is None:
         return "", 404
@@ -270,6 +278,7 @@ def confirm(run_id, action):
     run = _run_or_404(run_id)
     if run is None:
         return "", 404
+    _require_site_admin(run.source_key)
     spec = _spec_or_404(run.source_key)
     if spec is None:
         return "", 404
@@ -285,6 +294,7 @@ def publish(run_id):
     run = _run_or_404(run_id)
     if run is None:
         return "", 404
+    _require_site_admin(run.source_key)
     if run.status != ScrapeRun.STATUS_HELD:
         abort(409)
     enqueue_publish(run.id, current_user.id, run.source_key)
@@ -299,6 +309,7 @@ def discard(run_id):
     run = _run_or_404(run_id)
     if run is None:
         return "", 404
+    _require_site_admin(run.source_key)
     if run.status != ScrapeRun.STATUS_HELD:
         abort(409)
     run = orchestrator.discard_run(run.id, current_user.id)
@@ -312,6 +323,7 @@ def rollback(run_id):
     run = _run_or_404(run_id)
     if run is None:
         return "", 404
+    _require_site_admin(run.source_key)
     if run.id not in _candidate_ids(run.source_key):
         abort(409)
     enqueue_rollback(run.source_key, run.id, current_user.id)

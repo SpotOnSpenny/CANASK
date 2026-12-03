@@ -20,10 +20,13 @@ def _label(key):
     return spec.label if spec else key
 
 
-def collect_report(now):
+def collect_report(now, hidden=frozenset()):
+    """The report's data. `hidden`: source keys to leave out entirely (runs, issues, notices and the
+    status line) -- the restricted sources this report's recipients are outside the agreement of."""
     start = now - WINDOW
     runs = (ScrapeRun.query.filter(ScrapeRun.started_at >= start, ScrapeRun.started_at < now)
             .order_by(ScrapeRun.started_at).all())
+    runs = [run for run in runs if run.source_key not in hidden]
     ran = [{"source": _label(r.source_key), "trigger": r.trigger, "status": r.status,
             "duration": (r.finished_at - r.started_at) if r.finished_at else None} for r in runs]
     updated = [{"source": _label(r.source_key), "from": r.previous_data_until, "to": r.data_until,
@@ -36,6 +39,8 @@ def collect_report(now):
     new_data = [{"source": _label(r.source_key), "notices": r.notices} for r in runs if r.notices]
     status = []
     for key, spec in registry.SOURCES.items():
+        if key in hidden:
+            continue
         settings = settings_for(key)
         last_published = (ScrapeRun.query.filter_by(source_key=key, status=ScrapeRun.STATUS_PUBLISHED)
                           .order_by(ScrapeRun.finished_at.desc()).first())
@@ -54,10 +59,24 @@ def collect_report(now):
             "issues": issues, "new_data": new_data, "status": status}
 
 
+def _subscribers():
+    return User.query.filter_by(data_report_subscribed=True, site_admin=True,
+                                status=User.STATUS_ACTIVE).order_by(User.email).all()
+
+
 def report_recipients():
-    users = User.query.filter_by(data_report_subscribed=True, site_admin=True,
-                                 status=User.STATUS_ACTIVE).order_by(User.email).all()
-    return [u.email for u in users]
+    return [u.email for u in _subscribers()]
+
+
+def recipient_groups():
+    """[(hidden source keys, [emails])]: subscribers grouped by the restricted sources they are
+    outside the agreement of. The report names every source's status, row counts and check messages,
+    so an admin who may not see a source gets a copy without it. With no restricted source this is
+    one group and one email, as before."""
+    groups = {}
+    for user in _subscribers():
+        groups.setdefault(registry.keys_outside_agreements(user), []).append(user.email)
+    return sorted(groups.items(), key=lambda item: sorted(item[0]))
 
 
 def render_report(data):
@@ -79,9 +98,17 @@ def render_report(data):
 
 
 def send_nightly_report(now=None):
-    recipients = report_recipients()
-    if not recipients:
+    groups = recipient_groups()
+    if not groups:
         return "no subscribers"
-    subject, html = render_report(collect_report(now or _now()))
-    ok = send_ses_email(recipients, subject, html)
-    return f"sent to {len(recipients)}" if ok else "SES send failed (see logs)"
+    now = now or _now()
+    sent = failed = 0
+    for hidden, recipients in groups:
+        subject, html = render_report(collect_report(now, hidden))
+        if send_ses_email(recipients, subject, html):
+            sent += len(recipients)
+        else:
+            failed += len(recipients)
+    if failed:
+        return f"SES send failed for {failed} of {sent + failed} (see logs)"
+    return f"sent to {sent}"
