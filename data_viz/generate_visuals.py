@@ -1698,6 +1698,7 @@ class FactWriter:
         self._territory = set()   # (data_source_id, geo) pairs this run reproduces -> delete scope
         self._visual_ids = set()  # visuals whose predicates this run reproduces -> delete scope
         self._visual_grains = {}  # Visuals row -> grains of the facts emitted for it (checked in finish)
+        self._declared = None     # (province, visual id) pairs the manifests declare, read on first need
 
     def upsert_source(self, data_source):
         """Fetch/create the DataSources row by name, refresh its about/scrape-date strings, return id."""
@@ -1746,13 +1747,27 @@ class FactWriter:
             for_visual_id=visual_id, filter_type=filter_type, filter_value=str(filter_value))
 
     def visual(self, province, visual_id):
-        """A VisualWriter bound to this visual's Visuals row, or None (with a warning) if undefined."""
+        """A VisualWriter bound to this visual's Visuals row, or None when it has no row.
+
+        A cleaner shared by several provinces asks for every chart it can write, and the manifests
+        decide which of them each province has: one that is declared for other provinces and not
+        for this one is left out on purpose, and is skipped without a word (BC's deaths by age
+        from Health Infobase, which the BC Coroners supply instead). The two cases that are a
+        problem are still said, on a "  ! " line so a rebuild keeps them on its run: a chart the
+        manifests declare for this province that has no row yet, and a name no manifest knows."""
         row = self.Visuals.query.filter_by(province=province, name=visual_id).first()
-        if row is None:
+        if row is not None:
+            return VisualWriter(self, row)
+        if self._declared is None:
+            from data_viz.visual_definitions import declared_visuals
+            self._declared = declared_visuals()
+        if (province, visual_id) in self._declared:
             print(f"  ! No definition for {province}/{visual_id} -- "
                   f"run `flask define-visuals` first. Skipping its data.")
-            return None
-        return VisualWriter(self, row)
+        elif not any(name == visual_id for _, name in self._declared):
+            print(f"  ! No manifest defines a chart called {visual_id} (asked for {province}). "
+                  f"Skipping its data.")
+        return None
 
     def record_grain(self, visual, grain):
         self._visual_grains.setdefault(visual, set()).add(grain)

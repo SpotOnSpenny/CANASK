@@ -158,7 +158,7 @@ def pull(report, log, loaded):
     if gone:
         raise ValueError(f"{KEY}: chart(s) the dashboard no longer has: {', '.join(gone)}")
     sheets, index = {}, []
-    for chart in report.charts:
+    for position, chart in enumerate(report.charts, 1):
         name = sheet_name(chart.element)
         if name == chart.element:
             log.warning("%s: chart %s (%s, page %r) has no sheet name yet; collected under its id",
@@ -170,6 +170,9 @@ def pull(report, log, loaded):
             raise RuntimeError(f"{KEY}: table {chart.table!r} was reloaded while the dashboard was being read "
                                f"({loaded[chart.table]:%Y-%m-%d %H:%M} then {table.table_modified:%Y-%m-%d %H:%M} UTC); run again")
         sheets[name] = (table.columns, table.rows)
+        # One line per chart in the worker's log: a full pull takes a quarter of an hour.
+        log.info("%s: %d of %d: %s, %d rows (%d requests so far)",
+                 KEY, position, len(report.charts), name, len(table.rows), report.requests)
         dropdowns = "; ".join(table.dropdowns)
         fractions = "; ".join(column for column, form in zip(table.columns, table.formats)
                               if form and form.upper().startswith("PERCENT"))
@@ -208,9 +211,12 @@ def scrape(ctx):
     changed = max([report.modified, *loaded.values()])
     seen_on = changed.astimezone(_ALBERTA).date()
     if ctx.active and ctx.active.scraped_on and seen_on <= ctx.active.scraped_on:
+        ctx.log.info("%s: nothing new (last changed %s, already seen %s); %d requests",
+                     KEY, seen_on, ctx.active.scraped_on, report.requests)
         return ScrapeResult.no_new_data(
             f"Alberta dashboard last changed {seen_on}, already seen {ctx.active.scraped_on}")
 
+    ctx.log.info("%s: changed %s; reading %d charts (about 15 minutes)", KEY, seen_on, len(report.charts))
     sheets = pull(report, ctx.log, loaded)
     until = data_until(sheets)
     os.makedirs(ctx.work_dir, exist_ok=True)

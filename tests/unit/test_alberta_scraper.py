@@ -168,6 +168,26 @@ class TestPercentages:
         assert all(value is None for name, value in fractions.items() if name != ab.sheet_name(DEATHS))
 
 
+class TestProgressInTheWorkerLog:
+    def test_one_line_per_chart_as_it_is_read(self, site, tmp_path, caplog):
+        # A full pull is a quarter of an hour: the worker's log must show where it has got to.
+        with caplog.at_level(logging.INFO, logger="test.alberta"):
+            ab.scrape(_ctx(tmp_path))
+        progress = [r.getMessage() for r in caplog.records if " of 43: " in r.getMessage()]
+        assert len(progress) == 43
+        assert progress[0].startswith("abSubstanceSurveillance: 1 of 43: odp_clients_2018, ")
+        assert progress[-1].startswith("abSubstanceSurveillance: 43 of 43: scs_adverse_events_vs_visits, ")
+        counts = next(line for line in progress if ": deaths_counts, " in line)
+        assert "8 rows" in counts and "requests so far" in counts
+
+    def test_a_look_that_finds_nothing_new_says_so_in_one_line(self, site, tmp_path, caplog):
+        with caplog.at_level(logging.INFO, logger="test.alberta"):
+            ab.scrape(_ctx(tmp_path, seen_on=dt.date(2026, 12, 17)))
+        lines = [r.getMessage() for r in caplog.records]
+        assert not any(" of 43: " in line for line in lines)
+        assert any("nothing new" in line and "50 requests" in line for line in lines)
+
+
 class TestSheetNames:
     def test_a_chart_nobody_named_is_collected_under_its_own_id_and_reported(self, site, tmp_path, monkeypatch, caplog):
         monkeypatch.setattr(ab, "SHEETS", {"deaths_counts": ab.Sheet(DEATHS, {}, 1)})

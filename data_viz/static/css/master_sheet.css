@@ -1051,6 +1051,10 @@ a { text-decoration: none; }
 /* Stacked lockups (crest + university + department on three lines, e.g. Dalhousie) need more height
    than a single-line wordmark for the smallest line to stay legible. */
 .home-partner-logo--stacked { height: 72px; }
+/* A long one-line wordmark (CRISM - ICRIS is nearly nine times as wide as it is tall) would be twice as
+   wide as any other logo at the shared height. Drawn smaller, with the difference given back as
+   margin so its tile stays as tall as its neighbours'. */
+.home-partner-logo--wide { height: 28px; margin: 12px 0; }
 
 /* --------------------------- Empty / error states ----------------------- */
 .no-data-card { background: var(--c-surface); }

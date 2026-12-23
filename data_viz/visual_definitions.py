@@ -145,6 +145,20 @@ def data_source_problems(data_source):
     return problems
 
 
+def declared_visuals(manifest_dir=None):
+    """{(province, visual_id)} over every manifest: the charts that are meant to exist. The
+    manifests are the desired state, so a chart that is not here for a province is left out of
+    that province on purpose (British Columbia takes its deaths by age, sex, drug type and manner
+    from the BC Coroners, so Health Infobase's four are not declared for it). The fact writer
+    asks this before it warns that a chart has no row (generate_visuals.FactWriter.visual)."""
+    declared = set()
+    for path in sorted(glob.glob(os.path.join(manifest_dir or MANIFEST_DIR, "*.json"))):
+        with open(path) as handle:
+            manifest = json.load(handle)
+        declared.update((entry["province"], entry["visual_id"]) for entry in manifest["visuals"])
+    return declared
+
+
 def sync_visual_definitions(manifest_dir=None, prune=True):
     """Upsert every visual defined in the manifests into the Visuals table, keyed by
     (province, visual_id). Returns {"created", "updated", "pruned"} counts.

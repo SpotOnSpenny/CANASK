@@ -214,3 +214,23 @@ class TestManifestProblems:
     def test_a_manifest_must_be_an_object(self, manifest):
         (problem,) = manifest_problems(manifest)
         assert "must be an object" in problem
+
+
+class TestDeclaredVisuals:
+    def test_every_entry_of_every_manifest(self, tmp_path):
+        from data_viz.visual_definitions import declared_visuals
+        (tmp_path / "a.json").write_text(json.dumps({"data_source": {"name": "A"}, "visuals": [
+            {"province": "alberta", "visual_id": "one"}, {"province": "ontario", "visual_id": "one"}]}))
+        (tmp_path / "b.json").write_text(json.dumps({"data_source": None, "visuals": [
+            {"province": "alberta", "visual_id": "two"}]}))
+        assert declared_visuals(str(tmp_path)) == {("alberta", "one"), ("ontario", "one"), ("alberta", "two")}
+
+    def test_the_real_manifests_leave_bc_coroners_charts_out_of_health_infobase(self):
+        # What the fact writer's silence rests on: these four are declared for other provinces
+        # and not for British Columbia, which takes them from the BC Coroners.
+        from data_viz.visual_definitions import declared_visuals
+        declared = declared_visuals()
+        for visual_id in ("opioid_deaths_by_age", "deaths_by_drug_type", "deaths_by_sex", "deaths_by_manner"):
+            assert ("british-columbia", visual_id) not in declared
+            assert ("alberta", visual_id) in declared
+        assert ("british-columbia", "opioid_deaths_by_origin") in declared

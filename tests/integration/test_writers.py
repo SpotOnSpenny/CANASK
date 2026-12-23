@@ -118,9 +118,40 @@ class TestVisualWriter:
                  for p in VisualQuery.query.filter_by(for_visual_id=visual.id)}
         assert ("additional_metric", "total_deaths") in preds
 
-    def test_undefined_visual_returns_none(self, writer, capsys):
+    def test_a_chart_no_manifest_knows_returns_none_and_says_so(self, writer, capsys):
         assert writer.visual("narnia", "no_such_visual") is None
-        assert "define-visuals" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert out.startswith("  ! No manifest defines a chart called no_such_visual")
+        assert "define-visuals" not in out      # running it would not help
+
+    def test_a_declared_chart_with_no_row_says_to_run_define_visuals(self, writer, capsys):
+        # The manifests declare it, the (test) database has no row: define-visuals has not run.
+        assert writer.visual("alberta", "opioid_deaths_by_age") is None
+        out = capsys.readouterr().out
+        assert out.startswith("  ! No definition for alberta/opioid_deaths_by_age")
+        assert "define-visuals" in out
+
+    @pytest.mark.parametrize("province, visual_id", [
+        ("british-columbia", "opioid_deaths_by_age"),      # BC Coroners supply these four
+        ("british-columbia", "deaths_by_drug_type"),
+        ("british-columbia", "deaths_by_sex"),
+        ("british-columbia", "deaths_by_manner"),
+        ("saskatchewan", "deaths_by_drug_type"),
+        ("quebec", "hospitalizations_by_age_sex"),
+        ("nunavut", "opioid_deaths_by_origin"),
+    ])
+    def test_a_chart_left_out_of_a_province_on_purpose_is_skipped_without_a_word(
+            self, writer, capsys, province, visual_id):
+        # Declared for other provinces, not for this one: every publish that rebuilt the page
+        # used to carry a "run define-visuals first" warning for it (prod, 2026-12-23).
+        assert writer.visual(province, visual_id) is None
+        assert capsys.readouterr().out == ""
+
+    def test_a_chart_with_a_row_needs_no_manifest(self, writer, capsys):
+        visual, _ = self._visual()
+        assert writer.visual(visual.province, visual.name) is not None
+        assert capsys.readouterr().out == ""
+        assert writer._declared is None          # the manifests are only read when a row is missing
 
     def test_options_committed_by_finish(self, writer):
         visual, _ = self._visual()
