@@ -88,6 +88,85 @@ def test_month_headers_reject_unknown_label():
         bcc.month_headers(["Apr", "Total"], dt.date(2026, 4, 1))
 
 
+# --- a page that mixes plain and monthly tables (parse_table_either_header) -----------------------
+
+class _Node:
+    """The little of a parsed page that parse_powerBI_table asks for (bs4 is not in the test image)."""
+
+    def __init__(self, text="", children=(), **attrs):
+        self.text, self.children, self.attrs = text, list(children), attrs
+
+    def find_all(self, _tag, attrs):
+        found = []
+        for child in self.children:
+            if all(child.attrs.get(key) == value for key, value in attrs.items()):
+                found.append(child)
+            found.extend(child.find_all(_tag, attrs))
+        return found
+
+    def find(self, _tag, attrs):
+        found = self.find_all(_tag, attrs)
+        return found[0] if found else None
+
+
+def _cells(role, *texts):
+    return [_Node(text, role=role) for text in texts]
+
+
+def _row(*cells):
+    return _Node(children=cells, role="row")
+
+
+def _table(title, *rows):
+    return _Node(children=[_Node(title, **{"class": "visualTitleArea"}), *rows])
+
+
+def test_a_plain_table_on_a_mixed_page_is_read_plainly():
+    table = _table("Deaths by Township of Injury, 2014-2025",
+                   _row(*_cells("columnheader", "Injury Township", "2024", "2025")),
+                   _row(*_cells("rowheader", "Vancouver"), *_cells("gridcell", "510", "470")))
+    title, frame = bcc.parse_table_either_header(table, dt.date(2026, 10, 1))
+    assert title == "Deaths by Township of Injury, 2014-2025"
+    assert list(frame.columns) == ["Injury Township", "2024", "2025"]
+    assert frame.values.tolist() == [["Vancouver", "510", "470"]]
+
+
+@pytest.mark.parametrize("month_row_corner, error", [
+    ([], AttributeError),                       # the month row has no row header at all
+    (_cells("rowheader", ""), ValueError),      # an empty one: its cells then do not fit the columns
+])
+def test_a_monthly_table_on_a_mixed_page_is_read_as_monthly(month_row_corner, error):
+    def table():
+        return _table("Deaths by Township of Injury and Month of Death",
+                      _row(*_cells("columnheader", "", "Month of Death")),
+                      _row(*month_row_corner, *_cells("columnheader", "Injury Township", "Sep", "Oct")),
+                      _row(*_cells("rowheader", "Vancouver"), *_cells("gridcell", "41", "38")))
+    with pytest.raises(error):            # read plainly it does not fit, in the way this case names
+        bcc.parse_powerBI_table(table())
+    title, frame = bcc.parse_table_either_header(table(), dt.date(2026, 10, 1))
+    assert title == "Deaths by Township of Injury and Month of Death"
+    assert list(frame.columns) == ["Injury Township", "2026 Sep", "2026 Oct"]
+    assert frame.values.tolist() == [["Vancouver", "41", "38"]]
+
+
+def test_any_other_error_is_not_taken_for_a_monthly_table(monkeypatch):
+    # The worker's soft time limit is an Exception raised wherever the code happens to be. It must
+    # end the run with its own traceback, not be answered by reading the table a second time.
+    class TimeLimit(Exception):
+        pass
+
+    calls = []
+
+    def parse(table, *args, **kwargs):
+        calls.append(args)
+        raise TimeLimit()
+
+    monkeypatch.setattr(bcc, "parse_powerBI_table", parse)
+    with pytest.raises(TimeLimit):
+        bcc.parse_table_either_header(object(), dt.date(2026, 10, 1))
+    assert calls == [()]
+
+
 def test_period_sort_key_orders_across_year_boundary():
     headers = ["2026 Jan", "2025 Dec", "2026\xa0Feb", "2025 Nov"]
     assert sorted(headers, key=bcc.period_sort_key) == ["2025 Nov", "2025 Dec", "2026 Jan", "2026\xa0Feb"]

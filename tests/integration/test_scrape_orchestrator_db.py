@@ -152,9 +152,74 @@ class TestRunSource:
         assert _scrape_run(fake_env, "schedule") is None
         assert ScrapeRun.query.filter_by(source_key="fakeSource").count() == 0
 
-    def test_lock_held_returns_none(self, fake_env):
-        assert orchestrator.run_source("fakeSource", "manual", storage=fake_env.store,
-                                       lock=lambda k, t: None) is None
+    def test_a_run_skipped_because_the_lock_is_held_says_so(self, fake_env):
+        """Another run of the source is in progress, or a killed one left its lock behind. The run
+        log gets a row (Run now would otherwise read "Queued" for good); it is not a scraper failure,
+        so it does not count towards the automatic pause."""
+        orchestrator.set_setting("fakeSource", "schedule_enabled", True, None)
+        run = orchestrator.run_source("fakeSource", "manual", storage=fake_env.store, lock=lambda k, t: None)
+        assert run.status == "failed" and "another run of this source" in run.error and run.finished_at
+        settings = orchestrator.settings_for("fakeSource")
+        assert settings.consecutive_failures == 0 and settings.schedule_enabled
+
+    def test_auto_publish_never_publishes_a_version_tier_2_holds(self, fake_env):
+        """The pipeline's main safety: with auto-publish ON, a file the comparison with the live
+        version fails (dates going backwards, rows lost) waits for a person."""
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        _scrape_returns(fake_env.tmp, fx.good_rows(extra_year="2025"), D(2025, 12, 31))
+        first = _scrape_run(fake_env)
+        assert first.status == "published"
+        _scrape_returns(fake_env.tmp, fx.good_rows(extra_year="2026"), D(2024, 12, 31))        # data until goes backwards
+        backwards = _scrape_run(fake_env)
+        _scrape_returns(fake_env.tmp, fx.good_rows()[:3], D(2026, 12, 31))                      # half the rows are gone
+        fewer = _scrape_run(fake_env)
+        assert (backwards.status, fewer.status) == ("held", "held")
+        assert any(c["check"] == "data_until" and c["level"] == "fail" for c in backwards.check_results)
+        assert any(c["check"] == "row_count" and c["level"] == "fail" for c in fewer.check_results)
+        assert orchestrator.active_run("fakeSource").id == first.id and fake_env.rebuilt == [first.id]
+
+    def test_an_unknown_tier_2_decision_is_held_not_published(self, fake_env, monkeypatch):
+        from data_scraping import checks
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        outcome = checks.Tier2Outcome("ok", [])
+        outcome.decision = "held"          # a spelling the orchestrator has never heard of
+        monkeypatch.setattr(checks, "tier2", lambda *a, **kw: outcome)
+        _scrape_returns(fake_env.tmp, fx.good_rows(), D(2024, 12, 31))
+        assert _scrape_run(fake_env).status == "held" and fake_env.rebuilt == []
+
+    def test_a_nightly_publish_that_keeps_failing_pauses_the_schedule(self, fake_env, monkeypatch):
+        orchestrator.set_setting("fakeSource", "schedule_enabled", True, None)
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+
+        def boom(spec, run, st):
+            raise RuntimeError("cleaner exploded")
+        monkeypatch.setitem(orchestrator.REBUILDERS, "v1", boom)
+        _scrape_returns(fake_env.tmp, fx.good_rows(), D(2024, 12, 31))
+        for _ in range(3):
+            assert _scrape_run(fake_env, "schedule").status == "publish_failed"
+        settings = orchestrator.settings_for("fakeSource")
+        assert settings.schedule_enabled is False and "3 consecutive" in settings.paused_reason
+
+    def test_passing_tier_1_does_not_end_a_run_of_failures(self, fake_env, monkeypatch):
+        """The count used to go back to 0 as soon as the structure check passed, so a source that
+        failed every night AFTER it (the archive, the comparison) never reached the pause."""
+        orchestrator.set_setting("fakeSource", "schedule_enabled", True, None)
+        _scrape_returns(fake_env.tmp, fx.good_rows(), D(2024, 12, 31))
+
+        def no_archive(store, run, path, area):
+            raise RuntimeError("archive is down")
+        monkeypatch.setattr(orchestrator, "_archive", no_archive)
+        for _ in range(3):
+            assert _scrape_run(fake_env, "schedule").status == "failed"
+        assert orchestrator.settings_for("fakeSource").schedule_enabled is False
+
+    def test_a_held_run_ends_a_run_of_failures(self, fake_env):
+        settings = orchestrator.settings_for("fakeSource")
+        settings.consecutive_failures = 2
+        db.session.commit()
+        _scrape_returns(fake_env.tmp, fx.good_rows(), D(2024, 12, 31))
+        assert _scrape_run(fake_env).status == "held"
+        assert orchestrator.settings_for("fakeSource").consecutive_failures == 0
 
     def test_identical_rescrape_is_no_new_data(self, fake_env):
         orchestrator.set_setting("fakeSource", "auto_publish", True, None)
@@ -238,6 +303,56 @@ class TestPublish:
         monkeypatch.setattr("data_viz.auth.auth_helpers.reconcile_source_aliases", boom)
         run = orchestrator.publish_run(held.id, storage=fake_env.store)
         assert run.status == "published" and run.is_active is True
+
+    def test_an_older_held_version_cannot_replace_a_newer_live_one(self, fake_env):
+        """Held runs pile up, and each was checked against whatever was live when it was held.
+        Publish asks again against what is live now."""
+        _scrape_returns(fake_env.tmp, fx.good_rows(), D(2024, 12, 31))
+        older = _scrape_run(fake_env)
+        _scrape_returns(fake_env.tmp, fx.good_rows(extra_year="2025"), D(2025, 12, 31))
+        newer = _scrape_run(fake_env)
+        assert orchestrator.publish_problem(older) is None           # nothing is live yet
+        orchestrator.publish_run(newer.id, storage=fake_env.store)
+        assert "older than the live version" in orchestrator.publish_problem(older)
+        with pytest.raises(ValueError, match="older than the live version"):
+            orchestrator.publish_run(older.id, storage=fake_env.store)
+        assert db.session.get(ScrapeRun, older.id).status == "held"
+        assert orchestrator.active_run("fakeSource").id == newer.id and fake_env.rebuilt == [newer.id]
+
+    def test_a_version_with_the_same_date_can_still_replace_the_live_one(self, fake_env):
+        _scrape_returns(fake_env.tmp, fx.good_rows(), D(2024, 12, 31))
+        first = _scrape_run(fake_env)
+        orchestrator.publish_run(first.id, storage=fake_env.store)
+        rows = fx.good_rows()
+        rows[0]["Value"] = 9.0
+        _scrape_returns(fake_env.tmp, rows, D(2024, 12, 31))
+        reissue = _scrape_run(fake_env)
+        assert orchestrator.publish_run(reissue.id, storage=fake_env.store).is_active
+
+    def test_a_failure_after_the_rebuild_committed_does_not_call_a_live_version_failed(self, fake_env, monkeypatch):
+        """The rebuild's own commit carries the flip. Something failing in the moment after it must
+        not stamp "publish failed" on the version the site is now built from."""
+        _scrape_returns(fake_env.tmp, fx.good_rows(), D(2024, 12, 31))
+        held = _scrape_run(fake_env)
+
+        def commits_then_dies(spec, run, st):
+            db.session.commit()
+            raise RuntimeError("connection dropped")
+        monkeypatch.setitem(orchestrator.REBUILDERS, "v1", commits_then_dies)
+        run = orchestrator.publish_run(held.id, storage=fake_env.store)
+        assert run.status == "published" and run.is_active and run.error is None
+
+    def test_what_the_cleaners_warn_about_is_kept_on_the_run(self, fake_env, monkeypatch, capsys):
+        _scrape_returns(fake_env.tmp, fx.good_rows(), D(2024, 12, 31))
+        held = _scrape_run(fake_env)
+
+        def chatty(spec, run, st):
+            print("Building fake target...")
+            print("  ! 3 row(s) left out: not on the map")
+        monkeypatch.setitem(orchestrator.REBUILDERS, "v1", chatty)
+        run = orchestrator.publish_run(held.id, storage=fake_env.store)
+        assert run.check_results[-1] == {"check": "rebuild", "level": "warn", "message": "3 row(s) left out: not on the map"}
+        assert "Building fake target" in capsys.readouterr().out        # and it still reaches the worker's log
 
     def test_publish_failure_with_user_logs_activity(self, fake_env, monkeypatch):
         # Fix round 1, item 4: a failed user-initiated publish also logs a UserActivity row.
@@ -359,6 +474,21 @@ class TestSeenOn:
         _, active = self._scrape(fake_env, fx.good_rows(extra_year="2025"), D(2026, 9, 15), until=D(2025, 12, 31))
         assert active.scraped_on == D(2026, 9, 1)     # 09-15 was seen with v2's content, not the restored v1's
 
+    def test_a_live_upload_gives_the_change_check_no_date(self, fake_env):
+        """An upload is dated the day it was uploaded. Handed to a scraper as "already seen", it made
+        every night's check answer "nothing new" when the uploaded file was older than what the source
+        already had. With no date the next scrape pulls, and tier 2 decides."""
+        user = make_user(site_admin=True)
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        path = fx.write_csv(fake_env.tmp / "up.csv", fx.good_rows())
+        run = orchestrator.create_upload_run("fakeSource", path, "up.csv", D(2024, 12, 31), user.id, storage=fake_env.store)
+        assert orchestrator.process_upload(run.id, storage=fake_env.store).is_active
+        same, active = self._scrape(fake_env, fx.good_rows(), D(2026, 9, 1))
+        assert active.scraped_on is None and active.data_until == D(2024, 12, 31)
+        assert same.status == "no_new_data"
+        _, active = self._scrape(fake_env, fx.good_rows(), D(2026, 9, 1))
+        assert active.scraped_on == D(2026, 9, 1)      # the pull that found it identical is what was seen
+
     def test_an_identical_upload_does_not_count(self, fake_env):
         orchestrator.set_setting("fakeSource", "auto_publish", True, None)
         first, _ = self._scrape(fake_env, fx.good_rows(), D(2026, 9, 1))
@@ -439,6 +569,27 @@ class TestUpload:
         assert swept_mid_flight == [0]
 
 
+    def test_a_failure_while_checking_is_recorded_on_the_run(self, fake_env, monkeypatch):
+        user = make_user(site_admin=True)
+        path = fx.write_csv(fake_env.tmp / "up.csv", fx.good_rows())
+        run = orchestrator.create_upload_run("fakeSource", path, "up.csv", D(2024, 12, 31), user.id, storage=fake_env.store)
+
+        def gone(key, dest):
+            raise RuntimeError("archive is down")
+        monkeypatch.setattr(fake_env.store, "get_to", gone)
+        run = orchestrator.process_upload(run.id, storage=fake_env.store)
+        assert run.status == "failed" and "archive is down" in run.error and run.finished_at
+
+    def test_an_upload_that_could_not_be_queued_is_closed(self, fake_env):
+        user = make_user(site_admin=True)
+        path = fx.write_csv(fake_env.tmp / "up.csv", fx.good_rows())
+        run = orchestrator.create_upload_run("fakeSource", path, "up.csv", D(2024, 12, 31), user.id, storage=fake_env.store)
+        run = orchestrator.fail_upload(run.id, "could not be queued")
+        assert run.status == "failed" and run.error == "could not be queued"
+        held = _run(status=ScrapeRun.STATUS_HELD)
+        assert orchestrator.fail_upload(held.id, "x").status == "held"      # only a run still waiting
+
+
 @pytest.fixture()
 def history_env(fake_env, monkeypatch):
     """The fake source, able to take history: a file is "in the old layout" when it has an Era
@@ -497,7 +648,24 @@ class TestHistoryUpload:
     def test_a_file_that_is_not_older_than_the_live_version_is_refused(self, history_env):
         run = _history_upload(history_env, until=D(2025, 12, 31))
         assert run.status == "rejected" and "/rejected/" in run.s3_key
-        assert "older than the live version" in run.check_results[-1]["message"]
+        assert "not from a month before the live version's" in run.check_results[-1]["message"]
+        assert history_env.added == []
+
+    def test_a_file_from_the_live_versions_own_month_is_refused(self, history_env):
+        """Older by date is not enough: the ingest works by month, so a mid-month file would replace
+        the live month's rows while the page says the live version does not change."""
+        run = _history_upload(history_env, until=D(2025, 12, 15))
+        assert run.status == "rejected" and history_env.added == []
+        assert _history_upload(history_env, until=D(2025, 11, 30), name="november.csv").status == "held"
+
+    def test_a_held_older_file_is_asked_again_when_it_is_published(self, history_env):
+        """Held while a later version was live; by the time someone publishes it, a roll back has
+        made its own month the live one."""
+        run = _history_upload(history_env, until=D(2025, 11, 30), name="november.csv")
+        history_env.live.data_until = D(2025, 11, 30)
+        db.session.commit()
+        with pytest.raises(ValueError, match="not from a month before"):
+            orchestrator.publish_run(run.id, history_env.user.id, storage=history_env.store)
         assert history_env.added == []
 
     def test_it_is_checked_in_the_layout_of_its_month(self, history_env):
@@ -523,6 +691,10 @@ class TestHistoryUpload:
         run = _history_upload(history_env)
         orchestrator.publish_run(run.id, history_env.user.id, storage=history_env.store)
         assert orchestrator.rollback_candidates("fakeSource") == []
+        # The orchestrator refuses it too, not only the page that lists the candidates.
+        with pytest.raises(ValueError, match="published version"):
+            orchestrator.rollback_source("fakeSource", run.id, history_env.user.id, storage=history_env.store)
+        assert orchestrator.active_run("fakeSource").id == history_env.live.id
 
     def test_a_failed_add_is_reported_and_changes_nothing(self, history_env, monkeypatch):
         def boom(spec, run, store):
@@ -584,6 +756,21 @@ class TestRollback:
         assert db.session.get(ScrapeRun, first.id).is_active is False
         assert UserActivity.query.filter_by(activity_type="scrape_rollback_failed").count() == 1
 
+    def test_a_failure_after_the_rebuild_committed_does_not_call_the_roll_back_failed(self, fake_env, monkeypatch):
+        user = make_user(site_admin=True)
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        _scrape_returns(fake_env.tmp, fx.good_rows(), D(2024, 12, 31))
+        first = _scrape_run(fake_env)
+        _scrape_returns(fake_env.tmp, fx.good_rows(extra_year="2025"), D(2025, 12, 31))
+        _scrape_run(fake_env)
+
+        def commits_then_dies(spec, run, st):
+            db.session.commit()
+            raise RuntimeError("connection dropped")
+        monkeypatch.setitem(orchestrator.REBUILDERS, "v1", commits_then_dies)
+        log_row = orchestrator.rollback_source("fakeSource", first.id, user.id, storage=fake_env.store)
+        assert log_row.status == "published" and orchestrator.active_run("fakeSource").id == first.id
+
     def test_rollback_failure_before_any_settings_row_leaves_previous_active(self, fake_env, monkeypatch):
         # Review fix round 1: settings_for() commits when it has to CREATE the SourceSettings row. If
         # rollback_source fetched it only after queuing the is_active flips, that implicit commit would
@@ -613,14 +800,26 @@ def test_sweep_marks_stuck_runs_failed(fake_env):
 
 
 def test_sweep_leaves_stale_validating_run_alone(fake_env):
-    # Fix round 1, item 3: sweep only ever touches status == running -- a "validating" upload is
-    # just queued, not yet claimed by a worker.
+    # Fix round 1, item 3: a "validating" upload is just queued, not yet claimed by a worker, and
+    # the single-lane queue can keep it waiting well past a run's own time limit.
     run = ScrapeRun(source_key="fakeSource", trigger=ScrapeRun.TRIGGER_UPLOAD, status="validating",
                     started_at=datetime.datetime(2026, 9, 24, 1, 0))
     db.session.add(run)
     db.session.commit()
     assert orchestrator.sweep_stuck_runs(now=datetime.datetime(2026, 9, 24, 3, 0)) == 0
     assert run.status == "validating"
+
+
+def test_sweep_closes_an_upload_no_worker_ever_picked_up(fake_env):
+    """Its queue message was lost: nothing would move it on, and it can be neither published nor
+    discarded. It does not count as the source failing."""
+    run = ScrapeRun(source_key="fakeSource", trigger=ScrapeRun.TRIGGER_UPLOAD, status="validating",
+                    started_at=datetime.datetime(2026, 9, 24, 1, 0))
+    db.session.add(run)
+    db.session.commit()
+    assert orchestrator.sweep_stuck_runs(now=datetime.datetime(2026, 9, 24, 8, 0)) == 1
+    assert run.status == "failed" and "never picked up" in run.error
+    assert orchestrator.settings_for("fakeSource").consecutive_failures == 0
 
 
 # --- Task 13: bootstrap-sources ---------------------------------------------------------------
@@ -769,6 +968,36 @@ class TestReport:
         _, html = render_report(data)
         assert "older data added" in html and "2025-12-31 →" not in html
 
+    def test_a_version_published_by_hand_the_next_day_is_reported(self, fake_env):
+        """Held at 01:00 on the 23rd (that morning's report lists it as held), published at 10:00.
+        The report of the 24th must list it as updated although it STARTED before that window."""
+        from data_scraping.report import collect_report
+        dt = datetime.datetime
+        db.session.add(ScrapeRun(source_key="fakeSource", trigger="schedule", status="published", is_active=True,
+                                 data_until=D(2026, 8, 31), started_at=dt(2026, 9, 23, 1, 0), finished_at=dt(2026, 9, 23, 10, 0)))
+        db.session.add(ScrapeRun(source_key="fakeSource", trigger="schedule", status="publish_failed", error="boom",
+                                 data_until=D(2026, 9, 30), started_at=dt(2026, 9, 23, 1, 5), finished_at=dt(2026, 9, 23, 10, 5)))
+        db.session.add(ScrapeRun(source_key="fakeSource", trigger="schedule", status="held",        # already reported, not again
+                                 started_at=dt(2026, 9, 23, 1, 10), finished_at=dt(2026, 9, 23, 1, 12)))
+        db.session.commit()
+        data = collect_report(dt(2026, 9, 24, 6, 0))
+        assert [u["to"] for u in data["updated"]] == [D(2026, 8, 31)]
+        assert [i["status"] for i in data["issues"]] == ["publish_failed"]
+        assert len(data["ran"]) == 2
+
+    def test_a_roll_back_does_not_make_a_source_look_freshly_updated(self, fake_env):
+        from data_scraping.report import collect_report
+        dt = datetime.datetime
+        old = ScrapeRun(source_key="fakeSource", trigger="upload", status="published", is_active=True,
+                        data_until=D(2024, 1, 1), started_at=dt(2026, 1, 1), finished_at=dt(2026, 1, 1))
+        db.session.add(old)
+        db.session.flush()
+        db.session.add(ScrapeRun(source_key="fakeSource", trigger="rollback", status="published", rollback_of_run_id=old.id,
+                                 started_at=dt(2026, 9, 23, 9, 0), finished_at=dt(2026, 9, 23, 9, 1)))
+        db.session.commit()
+        status = {row["key"]: row for row in collect_report(dt(2026, 9, 24, 6, 0))["status"]}
+        assert status["fakeSource"]["stale"] and status["fakeSource"]["stale_days"] > 30
+
     def test_staleness_flag(self, fake_env):
         run = ScrapeRun(source_key="fakeSource", trigger="upload", status="published", is_active=True,
                         data_until=D(2024, 1, 1), started_at=datetime.datetime(2026, 1, 1), finished_at=datetime.datetime(2026, 1, 1))
@@ -776,3 +1005,26 @@ class TestReport:
         from data_scraping.report import collect_report
         status = {row["key"]: row for row in collect_report(datetime.datetime(2026, 9, 24))["status"]}
         assert status["fakeSource"]["stale_days"] > 30 and status["fakeSource"]["stale"]
+
+
+class TestRunWords:
+    """A run's status and trigger are a closed set: a misspelt one would be read by every query that
+    filters on them as "none of the above"."""
+
+    def test_an_unknown_status_or_trigger_is_refused(self, fake_env):
+        with pytest.raises(ValueError, match="status"):
+            ScrapeRun(source_key="fakeSource", trigger="manual", status="publised")
+        with pytest.raises(ValueError, match="trigger"):
+            ScrapeRun(source_key="fakeSource", trigger="scheduled", status="held")
+        run = _run(status=ScrapeRun.STATUS_HELD)
+        with pytest.raises(ValueError):
+            run.status = "done"
+
+    def test_every_word_the_model_names_is_accepted(self, fake_env):
+        for status in ScrapeRun.STATUSES:
+            ScrapeRun(source_key="fakeSource", trigger=ScrapeRun.TRIGGER_MANUAL, status=status)
+        for trigger in ScrapeRun.TRIGGERS:
+            ScrapeRun(source_key="fakeSource", trigger=trigger, status=ScrapeRun.STATUS_HELD)
+
+    def test_live_triggers_are_the_ones_that_can_make_a_live_version(self):
+        assert set(ScrapeRun.TRIGGERS) - set(ScrapeRun.LIVE_TRIGGERS) == {ScrapeRun.TRIGGER_ROLLBACK, ScrapeRun.TRIGGER_HISTORY}

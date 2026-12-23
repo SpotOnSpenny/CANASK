@@ -123,3 +123,96 @@ class TestTier2:
         p = write_csv(tmp_path / "n.csv", good_rows()[:1])
         out = checks.tier2(fake_spec(kind="das"), p, D(2025, 12, 31), checks.file_hash(p), active)
         assert out.decision == "ok"
+
+
+class TestWhatTier1SaysAboutCellsItCannotRead:
+    def _with_bad(self, tmp_path, bad, total=40):
+        rows = [{"Region": "Alberta", "Year": str(1980 + i), "Value": "1,234" if i < bad else float(i)} for i in range(total)]
+        return checks.tier1(write_csv(tmp_path / "f.csv", rows), FAKE_CONTRACT)
+
+    def test_a_few_unreadable_cells_pass_with_a_warning_that_counts_and_shows_them(self, tmp_path):
+        """Under the rejection threshold the file is accepted, and the cleaner turns those cells into
+        gaps. The run must say so."""
+        out = self._with_bad(tmp_path, bad=1)
+        assert out.ok
+        (warning,) = levels(out, "warn")
+        assert "1 of 40" in warning.message and "1,234" in warning.message and "Value" in warning.message
+
+    def test_many_unreadable_cells_still_reject(self, tmp_path):
+        out = self._with_bad(tmp_path, bad=10)
+        assert not out.ok and "Value" in levels(out, "fail")[0].message
+
+    def test_a_clean_column_raises_no_warning(self, tmp_path):
+        assert not levels(checks.tier1(write_csv(tmp_path / "f.csv", good_rows()), FAKE_CONTRACT), "warn")
+
+
+class TestHooksThatAnswerInsteadOfRaising:
+    """A custom check signals a problem by raising. One that RETURNS its problems (the natural shape
+    for a function called *_problems) used to pass every file."""
+
+    def _tier1(self, tmp_path, custom):
+        from data_scraping.contracts import FileContract
+        path = tmp_path / "f.xlsx"
+        path.write_bytes(b"x")
+        return checks.tier1(str(path), FileContract(ext="xlsx", custom=custom))
+
+    def test_a_returned_list_of_problems_rejects(self, tmp_path):
+        out = self._tier1(tmp_path, lambda path: ["Table 3 is missing", "Table 5 has no rows"])
+        assert not out.ok
+        assert "Table 3 is missing" in levels(out, "fail")[0].message and "Table 5" in levels(out, "fail")[0].message
+
+    def test_a_returned_message_rejects(self, tmp_path):
+        assert not self._tier1(tmp_path, lambda path: "no header row").ok
+
+    def test_returning_nothing_passes(self, tmp_path):
+        assert self._tier1(tmp_path, lambda path: None).ok
+        assert self._tier1(tmp_path, lambda path: []).ok
+
+
+class TestLevelsAndDecisionsAreAClosedSet:
+    def test_an_unknown_level_cannot_be_recorded(self):
+        import pytest
+        for level in checks.LEVELS:
+            checks.CheckResult("x", level, "m")
+        with pytest.raises(ValueError, match="level"):
+            checks.CheckResult("x", "failed", "m")       # would have been read as "not a failure"
+
+    def test_an_unknown_decision_cannot_be_made(self):
+        import pytest
+        for decision in checks.DECISIONS:
+            checks.Tier2Outcome(decision, [])
+        with pytest.raises(ValueError, match="decision"):
+            checks.Tier2Outcome("held", [])              # would have been read as "publish"
+
+
+class TestContractsAreCheckedWhenTheyAreWritten:
+    """A typo in a contract used to surface in the middle of a nightly run, as a scraper failure:
+    three nights of it paused the schedule."""
+
+    def test_an_unknown_column_kind(self):
+        import pytest
+        from data_scraping.contracts import SheetContract
+        with pytest.raises(ValueError, match="numbers"):
+            SheetContract(required={"Value": "numbers"})
+
+    def test_a_revision_column_that_is_not_required(self):
+        import pytest
+        from data_scraping.contracts import RevisionConfig, SheetContract
+        with pytest.raises(ValueError, match="Region"):
+            SheetContract(required={"Year": "text", "Value": "number"},
+                          revision=RevisionConfig(period_column="Year", value_column="Value", key_columns=("Region",),
+                                                  recent_periods=1))
+
+    def test_a_contract_that_checks_nothing(self):
+        import pytest
+        from data_scraping.contracts import FileContract
+        with pytest.raises(ValueError):
+            FileContract(ext="csv")                                        # neither sheets nor a custom check
+        with pytest.raises(ValueError):
+            FileContract(ext="csv", sheets=FAKE_CONTRACT.sheets, custom=lambda path: None)   # the sheets would never be read
+        with pytest.raises(ValueError):
+            FileContract(ext="csv", custom=lambda path: None, normalize=lambda frame: frame)  # nor would normalize
+
+    def test_every_real_contract_is_well_formed(self):
+        from data_scraping import registry
+        assert all(spec.contract is not None for spec in registry.SOURCES.values())    # importing it ran the checks

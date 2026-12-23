@@ -252,6 +252,24 @@ class TestHistory:
         assert DasNps.query.filter_by(source_month=date(2024, 12, 1)).count() == 1
         assert DataSources.query.filter_by(name=DAS_SOURCE_NAME).one().data_until_str == "June 30, 2026"
 
+    def test_two_older_months_that_share_a_sample_end_the_same_in_either_order(self, db_session, june_file, january_2023, tmp_path):
+        """S-9 is in January 2023 and in December 2024. Whichever goes in first, the later month's
+        record is the one that stands."""
+        december = build_workbook(
+            tmp_path / "20261203_20241230_nationalDAS.xlsx",
+            id_all=[sample_row("S-9", drugs=("COC",), city="Later Town", returned="2024-12-10")],
+            quant=[], nps=[], drugs=[drug_row("COC")])
+        ends = []
+        for order in ([january_2023, december], [december, january_2023]):
+            das_ingest.clear_das_tables()
+            ingest_das(file=june_file)
+            for path in order:
+                ingest_das_file(path, *das_ingest.parse_das_filename(path.rsplit("/", 1)[-1]), history=True)
+            s9 = DasSamples.query.get("S-9")
+            ends.append((s9.city, s9.source_month,
+                         [d.drug_code for d in DasSampleDrugs.query.filter_by(sample_number="S-9").order_by("position")]))
+        assert ends[0] == ends[1] == ("Later Town", date(2024, 12, 1), ["COC"])
+
     def test_adding_the_same_history_twice_changes_nothing(self, db_session, june_file, january_2023):
         ingest_das(file=june_file)
         ingest_das(file=january_2023)

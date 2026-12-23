@@ -158,8 +158,13 @@ def decode_rows(data):
     if not shape.get("IC", True) or "RT" in shape:
         raise RuntimeError("Power BI returned an incomplete (sampled or paged) result")
     dictionaries = shape.get("ValueDicts") or {}
+    # The rows sit in PH[0].DM0. An answer without that list is a shape this decoder does not know,
+    # not a table with no rows (an empty table still carries an empty DM0).
+    groups = shape.get("PH")
+    if not groups or "DM0" not in groups[0]:
+        raise RuntimeError(f"Power BI result has no row list (PH[0].DM0): keys {sorted(shape)}")
     rows, schema, previous = [], None, None
-    for row in (shape.get("PH") or [{}])[0].get("DM0", []):
+    for row in groups[0]["DM0"]:
         unknown = set(row) - _ROW_KEYS
         if unknown:
             raise RuntimeError(f"Power BI row has a shape this decoder does not handle: {sorted(unknown)}")

@@ -16,12 +16,22 @@ from data_scraping.values import same_value
 _NUMERIC_OK_RATIO = 0.95   # share of non-null, non-marker cells that must parse in a typed column
 _MAX_LISTED = 20
 
+LEVEL_PASS, LEVEL_WARN, LEVEL_FAIL, LEVEL_NOTICE = "pass", "warn", "fail", "notice"
+LEVELS = (LEVEL_PASS, LEVEL_WARN, LEVEL_FAIL, LEVEL_NOTICE)
+DECISION_OK, DECISION_HOLD, DECISION_NO_NEW_DATA = "ok", "hold", "no_new_data"
+DECISIONS = (DECISION_OK, DECISION_HOLD, DECISION_NO_NEW_DATA)
+
 
 @dataclass
 class CheckResult:
     check: str
-    level: str   # pass | warn | fail | notice
+    level: str   # one of LEVELS
     message: str
+
+    def __post_init__(self):
+        # A misspelt level ("failed") would read as "not a failure" everywhere a level is tested.
+        if self.level not in LEVELS:
+            raise ValueError(f"unknown check level {self.level!r}")
 
     def to_dict(self):
         return {"check": self.check, "level": self.level, "message": self.message}
@@ -42,8 +52,12 @@ class ActiveVersion:
 
 @dataclass
 class Tier2Outcome:
-    decision: str   # ok | hold | no_new_data
+    decision: str   # one of DECISIONS
     results: list
+
+    def __post_init__(self):
+        if self.decision not in DECISIONS:
+            raise ValueError(f"unknown tier 2 decision {self.decision!r}")
 
 
 def file_hash(path):
@@ -65,6 +79,9 @@ def _label(sheet):
 
 
 def _kind_problem(series, kind, markers):
+    """(level, message) for a typed column whose cells do not all parse, or None. Under
+    _NUMERIC_OK_RATIO the file is refused; a few stray cells pass, but with a warning that counts
+    them, because the cleaner will read each one as a gap."""
     values = series.dropna()
     if kind in ("any", "text") or values.empty:
         return None
@@ -78,9 +95,12 @@ def _kind_problem(series, kind, markers):
     else:
         raise ValueError(f"unknown column kind {kind!r}")
     ratio = parsed.notna().mean()
+    bad = values[parsed.isna()].astype(str)
     if ratio < _NUMERIC_OK_RATIO:
-        bad = values[parsed.isna()].astype(str).unique()[:5]
-        return f"only {ratio:.0%} of values are {kind}s (e.g. {', '.join(bad)})"
+        return LEVEL_FAIL, f"only {ratio:.0%} of values are {kind}s (e.g. {', '.join(bad.unique()[:5])})"
+    if len(bad):
+        return LEVEL_WARN, (f"{len(bad)} of {len(values)} values are not {kind}s and will be read as blank "
+                            f"(e.g. {', '.join(bad.unique()[:5])})")
     return None
 
 
@@ -95,16 +115,22 @@ def tier1(path, contract, history_until=None):
         if contract.history is None:
             return Tier1Outcome(False, [CheckResult("structure", "fail", "this source only takes its newest data")])
         try:
-            contract.history(path, history_until)
+            problems = contract.history(path, history_until)
         except Exception as exc:
             return Tier1Outcome(False, [CheckResult("structure", "fail", str(exc))])
+        if problems:
+            return Tier1Outcome(False, [CheckResult("structure", "fail", _as_message(problems))])
         if contract.custom:
             return Tier1Outcome(True, [CheckResult("structure", "pass", "workbook parsed in the layout of its month")])
     elif contract.custom:
         try:
-            contract.custom(path)
+            problems = contract.custom(path)
         except Exception as exc:   # unreadable/malformed file is a rejection, not a crash
             return Tier1Outcome(False, [CheckResult("structure", "fail", str(exc))])
+        # A validator is meant to raise. One that RETURNS its list of problems (the shape the
+        # `compare` hook has) must not have that list thrown away and the file passed.
+        if problems:
+            return Tier1Outcome(False, [CheckResult("structure", "fail", _as_message(problems))])
         return Tier1Outcome(True, [CheckResult("structure", "pass", "workbook parsed")])
     try:
         frames = read_frames(path, contract)
@@ -138,7 +164,7 @@ def tier1(path, contract, history_until=None):
             if column in present:
                 problem = _kind_problem(frame[column], kind, sheet.markers)
                 if problem:
-                    results.append(CheckResult("types", "fail", f"{_label(name)}: '{column}' {problem}"))
+                    results.append(CheckResult("types", problem[0], f"{_label(name)}: '{column}' {problem[1]}"))
         for column, known in sheet.known_values.items():
             if column in present:
                 seen = set(frame[column].dropna().astype(str).str.strip())
@@ -147,10 +173,14 @@ def tier1(path, contract, history_until=None):
                     results.append(CheckResult("values", "notice",
                                                f"{_label(name)}: new '{column}' value(s) the cleaner doesn't map yet: {_listed(new)}"))
 
-    ok = not any(r.level == "fail" for r in results)
+    ok = not any(r.level == LEVEL_FAIL for r in results)
     if ok and not any(r.level == "notice" for r in results):
         results.append(CheckResult("structure", "pass", "all required sheets and columns present"))
     return Tier1Outcome(ok, results)
+
+
+def _as_message(problems):
+    return problems if isinstance(problems, str) else "; ".join(map(str, problems))
 
 
 def _row_total(frames, contract):
@@ -167,8 +197,11 @@ def _settled_change_ratio(old, new, rev):
     if not settled:
         return 0.0
     keys = list(rev.key_columns) + [rev.period_column]
-    old_s = old[old[rev.period_column].astype(str).isin(settled)]
-    merged = old_s.merge(new, on=keys, how="left", suffixes=("_old", "_new"), indicator=True)
+    # One value per key, the last one, which is how Compare reads the same file (compare.file_tables):
+    # a key listed twice would otherwise be multiplied by the merge and counted more than once.
+    old_s = old[old[rev.period_column].astype(str).isin(settled)].drop_duplicates(subset=keys, keep="last")
+    merged = old_s.merge(new.drop_duplicates(subset=keys, keep="last"), on=keys, how="left",
+                         suffixes=("_old", "_new"), indicator=True)
     if not len(merged):
         return 0.0
     changed = sum(1 for before, after, side in zip(merged[f"{rev.value_column}_old"], merged[f"{rev.value_column}_new"],
@@ -180,9 +213,9 @@ def _settled_change_ratio(old, new, rev):
 def tier2(spec, new_path, new_until, new_hash, active):
     results = []
     if active is None:
-        return Tier2Outcome("ok", [CheckResult("first_version", "pass", "no active version to compare against")])
+        return Tier2Outcome(DECISION_OK, [CheckResult("first_version", "pass", "no active version to compare against")])
     if new_hash == active.content_hash:
-        return Tier2Outcome("no_new_data", [CheckResult("content", "pass", "identical to the active version")])
+        return Tier2Outcome(DECISION_NO_NEW_DATA, [CheckResult("content", "pass", "identical to the active version")])
     if new_until and active.data_until and new_until < active.data_until:
         results.append(CheckResult("data_until", "fail",
                                    f"data until {new_until} is earlier than the active version's {active.data_until}"))
@@ -218,5 +251,5 @@ def tier2(spec, new_path, new_until, new_hash, active):
         else:
             results.append(CheckResult("history", "pass", "nothing lost against the active version"))
 
-    decision = "hold" if any(r.level == "fail" for r in results) else "ok"
+    decision = DECISION_HOLD if any(r.level == LEVEL_FAIL for r in results) else DECISION_OK
     return Tier2Outcome(decision, results)

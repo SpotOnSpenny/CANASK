@@ -36,6 +36,8 @@ _OPIOID_PATIENTS = [
     (2600009, 1, "2026-03-10", "25 to 29", "Male", SPENCE),            # in a whole week, not a whole month
 ]
 
+_LAST_DAY = (2600013, 1, "2026-03-15", "20 to 24", "Male", SPENCE)
+
 SUBSTANCE_ROWS = [
     *(_row(*patient, substance="Opioids") for patient in _OPIOID_PATIENTS),
     _row(*_OPIOID_PATIENTS[1], substance="Opioids"),                   # the source repeats a row
@@ -43,12 +45,15 @@ SUBSTANCE_ROWS = [
     _row(2600010, 1, "2026-02-03", "40 to 44", "Male", WEST_BROADWAY, substance="Alcohol"),
     _row(2600011, 1, "2026-02-04", "20 to 24", "Female", SPENCE, substance="Cocaine"),
     _row(2600012, 1, "2026-02-05", "15 to 19", "Male", SPENCE, substance="Marijuana"),
+    _row(*_LAST_DAY, substance="Marijuana"),                           # the table's newest day: Sunday, March 15
 ]
 
-# Five of January's six opioid patients in Spence were given naloxone, and one of February's.
+# Five of January's six opioid patients in Spence were given naloxone, and one of February's. The
+# table ends on the same Sunday as the other (each table is whole up to its own newest day).
 NALOXONE_ROWS = [
     *(_row(*patient, naloxone_administrations=doses) for patient, doses in zip(_OPIOID_PATIENTS[1:6], (1, 2, 1, 3, 1))),
     _row(*_OPIOID_PATIENTS[7], naloxone_administrations=2),
+    _row(*_LAST_DAY, naloxone_administrations=1),
 ]
 
 REPORT_ROWS = [

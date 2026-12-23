@@ -2,8 +2,8 @@
 #
 # Two questions, two halves:
 #   file_changes(spec, old_path, new_path)  -- what differs in the spreadsheet itself, cell by cell
-#   site_effect(spec, run, store)           -- what publishing it would change on the site, chart by
-#                                              chart (a dry run of the cleaners; nothing is written)
+#   site_effect(spec, run, store, active_run) -- what publishing it would change on the site, chart
+#                                              by chart (a dry run of the cleaners; nothing is written)
 #
 # "Settled" is the word tier 2 uses in its warning ("26% of settled values changed"): a source's
 # newest few periods are expected to move as late reports arrive, so only changes in OLDER periods are
@@ -63,7 +63,9 @@ def file_tables(spec, path):
                 # The whole key, blanks included, so two rows that differ only in WHICH key is blank
                 # stay two rows; row_label() drops the blanks for display.
                 cells[(tuple(as_text(record[k]) for k in keys), as_text(record[rev.period_column]))] = record[rev.value_column]
-            periods = sorted({column for _, column in cells})
+            # A row with no period is not one of the periods (tier 2 leaves it out the same way):
+            # counted as one, the blank sorts first and pushes a real period out of "settled".
+            periods = sorted({column for _, column in cells if column != ""})
             settled = set(periods[:-rev.recent_periods]) if rev.recent_periods else set(periods)
             tables[label] = {"cells": cells, "settled": settled, "recent_periods": rev.recent_periods}
         else:
@@ -370,13 +372,19 @@ def site_effect(spec, run, store, active_run):
             return {"pages": [], "note": f"Could not work this out: {exc}."}
         writer = _dry_run_writer()
         target_of = {}
+        geo_target = {}     # (source id, geo) -> the target whose cleaner claimed it
         try:
             with gv.use_output_dir(work_dir):
                 for target in targets:
-                    before = set(writer._points)
+                    before, claimed = set(writer._points), set(writer._territory)
                     gv.V1_DIRECT[target](writer, target)
                     for key in set(writer._points) - before:
                         target_of[key] = target
+                    # Everything the cleaner claimed, including a geo it only retires (it writes
+                    # nothing there, so no fact names its page): those facts are removed by the
+                    # publish and must be counted as removed here.
+                    for pair in set(writer._territory) - claimed:
+                        geo_target.setdefault(pair, target)
             candidate = {key: _fact_value(point) for key, point in writer._points.items()}
             territory = set(writer._territory)
             emitted_by = {key: sorted(((v.id, v.menu_name or v.name) for v in visuals)) for key, visuals in writer.emitted_by.items()}
@@ -403,7 +411,6 @@ def site_effect(spec, run, store, active_run):
                 chart["examples"].append({"what": _describe_fact(key, _one_entry_page(target_of[key])),
                                           "old": show(current[key]), "new": show(new_value),
                                           "difference": difference(current[key], new_value)})
-    geo_target = {}
     for key, target in target_of.items():
         geo_target.setdefault((key[0], key[2]), target)
     removed_examples = []

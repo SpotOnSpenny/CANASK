@@ -190,6 +190,20 @@ def test_decode_refuses_an_error_answer():
         powerbi.decode_rows({"descriptor": {"Select": []}, "dsr": {"DataShapes": [{"odata.error": {"code": "x"}}]}})
 
 
+@pytest.mark.parametrize("shape", [{"IC": True}, {"IC": True, "PH": []}, {"IC": True, "PH": [{"DM1": []}]}])
+def test_decode_refuses_an_answer_without_its_row_list(shape):
+    # Without PH[0].DM0 there is nowhere the rows could be: that is an unknown shape, not "no rows".
+    data = {"descriptor": {"Select": [{"Value": "G0", "Name": "Month"}]}, "dsr": {"DS": [shape]}}
+    with pytest.raises(RuntimeError, match="no row list"):
+        powerbi.decode_rows(data)
+
+
+def test_decode_reads_an_empty_row_list_as_no_rows():
+    data = {"descriptor": {"Select": [{"Value": "G0", "Name": "Month"}]},
+            "dsr": {"DS": [{"IC": True, "PH": [{"DM0": []}]}]}}
+    assert powerbi.decode_rows(data) == []
+
+
 # --- replaying a chart's query -------------------------------------------------------------------
 
 def test_query_visual_replays_the_stored_query_unchanged(monkeypatch):

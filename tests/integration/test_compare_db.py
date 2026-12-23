@@ -134,3 +134,21 @@ def test_a_dry_run_can_never_commit(env):
     writer = compare._dry_run_writer()
     with pytest.raises(RuntimeError, match="never writes"):
         writer.finish()
+
+
+def test_facts_in_a_geo_the_cleaner_retires_are_counted_as_removed(env, monkeypatch):
+    """The cleaner stopped keying facts by a family of geos and now claims them only to delete them
+    (drug checking's old "Province||Site" facts). It emits nothing there, so no fact names the page;
+    publishing still deletes them, and Compare must say so."""
+    def cleaner(writer, province):
+        fake_cleaner(writer, province)
+        writer.visual(province, "deaths_by_year").retire_geos_like("%||%")
+    monkeypatch.setitem(gv.V1_DIRECT, TARGET, cleaner)
+    for site in ("Ontario||Site A", "Ontario||Site B"):
+        make_datapoint(env.source, geo=site, time_frame="2024", data_value=4.0)
+    db.session.commit()
+    rows = [row for row in candidate_rows() if row["Year"] != "2025"] + [{"Region": "Ontario", "Year": "2019", "Value": 9.0}]
+    effect = compare.site_effect(env.spec, env.run_with(rows), env.store, orchestrator.active_run)
+    (page,) = effect["pages"]
+    assert page["removed"] == 2
+    assert sorted(example["what"] for example in effect["removed_examples"]) == ["Ontario||Site A · 2024", "Ontario||Site B · 2024"]

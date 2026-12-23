@@ -15,6 +15,7 @@
 
 import calendar
 import datetime
+import logging
 from collections import defaultdict, namedtuple
 
 from sqlalchemy import func
@@ -27,6 +28,8 @@ from data_viz.municipal_cities import CITIES, OTTAWA_CITY, WINNIPEG_CITY   # noq
 from data_viz.municipal_spec import (   # noqa: F401 (the cleaners' vocabulary, re-exported)
     AGE_DIMENSION, CITY_GEO_TYPE, GENDER_DIMENSION, KILOGRAMS, NEIGHBOURHOOD_GEO_TYPE, OPH_SOURCE, OTTAWA,
     OTTAWA_REPORT, PARAMEDIC_SOURCE, Basis, CityReport, Layer, Series)
+
+logger = logging.getLogger(__name__)
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 DAS_TOP_SUBSTANCES = 8
@@ -83,18 +86,20 @@ def _window_label(key):
 
 
 def _city_facts(city, user):
-    """Every fact the report draws, keyed (source name, metric, geo type, grain, data type, split
-    by age and gender?) -> [Fact]. A source under a data sharing agreement the viewer is outside
-    of is left out, whatever the access row says."""
+    """(every fact the report draws, whether a source was withheld from this viewer). The facts are
+    keyed (source name, metric, geo type, grain, data type, split by age and gender?) -> [Fact]. A
+    source under a data sharing agreement the viewer is outside of is left out, whatever the access
+    row says."""
     from data_viz.auth.restricted import uncovered_source_ids
     specs = [*city.series.values(), *city.layers, *city.breakdowns]
     names = {spec.source for spec in specs}
     uncovered = uncovered_source_ids(user)
-    sources = {source.id: source.name for source in DataSources.query.filter(DataSources.name.in_(names))
-               if source.id not in uncovered}
+    rows = DataSources.query.filter(DataSources.name.in_(names)).all()
+    sources = {source.id: source.name for source in rows if source.id not in uncovered}
+    withheld = len(sources) < len(rows)
     facts = defaultdict(list)
     if not sources:
-        return facts
+        return facts, withheld
     # The city's own figures, plus the other places a series names (a health region, the province).
     places = {(CITY_GEO_TYPE, city.geo)} | {(spec.geo_type, spec.geo or city.geo) for spec in city.series.values()}
     rows = db.session.query(
@@ -109,7 +114,7 @@ def _city_facts(city, user):
             continue
         facts[(sources[source_id], metric, geo_type, grain, data_type, dim is not None)].append(
             Fact(geo, period, _number(value), dim, dim2))
-    return facts
+    return facts, withheld
 
 
 def _series_points(city, spec, facts):
@@ -165,6 +170,11 @@ def _layer_block(city, layer, facts, hood_months):
         if not layer.floor:
             hood_months[layer.key] = {month: sorted([hood, value] for hood, value in cells.items())
                                       for month, cells in sorted(by_month.items())}
+            # Every month the layer covers, for the page to cut its periods from: a month in which
+            # no neighbourhood had any is still a month ("latest 12 months" must not skip it).
+            first, last = min(by_month), max(by_month)
+            block["months"] = _months(city, layer, facts) or _month_keys(
+                (int(first[:4]), int(first[5:7])), (int(last[:4]), int(last[5:7])))
             return block
         # Added up here, so a count under the floor never leaves the server. A neighbourhood that
         # is not listed for a period had none.
@@ -312,7 +322,7 @@ def build_report(city, user):
     has a published version: the page is one design and is not drawn with holes in it."""
     from data_scraping import registry
     from data_viz.das_explorer import das_access_allowed
-    facts = _city_facts(city, user)
+    facts, withheld = _city_facts(city, user)
     series = {key: _series_points(city, spec, facts) for key, spec in city.series.items()}
     row = Visuals.query.filter_by(province=city.slug, name=city.report).first()
     files = ((row.visual_options or {}).get("files") or {}) if row else {}
@@ -320,8 +330,17 @@ def build_report(city, user):
     layers = [block for block in (_layer_block(city, layer, facts, hood_months) for layer in city.layers) if block]
     breakdowns = [block for block in (_breakdown_block(city, spec, facts) for spec in city.breakdowns) if block]
     waiting = sorted({registry.SOURCES[key].label for key in city.files if key not in files})
-    if (waiting or any(not points for points in series.values()) or len(layers) != len(city.layers)
-            or len(breakdowns) != len(city.breakdowns)):
+    # What the description names and the facts do not hold.
+    empty = ([f"series {key}" for key, points in series.items() if not points]
+             + [f"layer {layer.key}" for layer in city.layers if layer.key not in {block["key"] for block in layers}]
+             + [f"breakdown {spec.key}" for spec in city.breakdowns
+                if spec.key not in {block["key"] for block in breakdowns}])
+    if waiting or empty:
+        if empty and not waiting and not withheld:
+            # Every file is in and nothing is withheld from this viewer, so the page has no reason
+            # to give: say here which part has no facts (a metric the cleaner stopped writing).
+            logger.warning("The %s municipal report is not ready although every file is published: no facts for %s",
+                           city.slug, ", ".join(empty))
         return {"city": city.slug, "name": city.name, "ready": False, "waiting": waiting}
 
     das = das_block(city) if das_access_allowed(user) else None

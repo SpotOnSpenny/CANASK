@@ -263,12 +263,16 @@ class TestMorningEmail:
         assert notify.send_source_notifications() == "sent 1"
         assert following(user) == {BC: run.id}
 
-    def test_without_a_public_address_nothing_is_sent(self, db_session, outbox, app, monkeypatch):
+    def test_without_a_public_address_nothing_is_sent_and_the_log_says_why(self, db_session, outbox, app,
+                                                                           monkeypatch, caplog):
         source_for(BC)
         self._follower(BC)
         publish(BC)
         monkeypatch.setitem(app.config, "PUBLIC_BASE_URL", None)
-        assert "nothing sent" in notify.send_source_notifications() and outbox == []
+        with caplog.at_level("ERROR", logger="data_scraping.notify"):
+            assert "nothing sent" in notify.send_source_notifications() and outbox == []
+        assert [record.levelname for record in caplog.records] == ["ERROR"]
+        assert "PUBLIC_BASE_URL is not set" in caplog.text
 
     def test_the_email_escapes_what_it_quotes(self, db_session, app):
         run = ScrapeRun(source_key=BC, trigger="schedule", status="published", data_until=dt.date(2026, 6, 1))

@@ -3,14 +3,14 @@
 !! WARNING -- never Upload a raw BC Coroners workbook through the Data Updates page. !!
 The dashboard's monthly tables are a rolling 13-month window; only scrape() merges them onto the
 live version's accumulated monthly history (accumulate_history). An Upload (orchestrator
-process_upload) publishes the file as-is, so a raw workbook -- an old output/ file, or a manual run
-without --history -- would replace years of monthly history with 13 months, and nothing catches it:
-this is a `custom` contract, so tier 2's row-drop check is skipped, and tier 1 only checks the
-13-month minimum. Recovery: Roll back to the previous version on the Data Updates page (it
-re-activates that version and rebuilds). If a hand-run file must be uploaded, produce it with
+process_upload) skips that merge, so a raw workbook -- an old output/ file, or a manual run
+without --history -- would replace years of monthly history with 13 months. Tier 2's history check
+(registry._coroners_history_compare -> history_losses, run by checks.tier2 against the live
+version) HOLDS such a file: do not publish it, discard it. Recovery if one was published: Roll
+back to the previous version on the Data Updates page (it re-activates that version and
+rebuilds). If a hand-run file must be uploaded, produce it with
 `python -m data_scraping.sources.bcCoronersReport --history <the live version's archived workbook>`
-so the merge has run. Follow-up (not built): a contract-level compare hook in tier 2 that holds a
-candidate whose monthly tables have fewer month columns than the live version's.
+so the merge has run.
 """
 # Python Standard Library Imports
 import argparse
@@ -70,9 +70,10 @@ from data_scraping.context import ScrapeResult
 # them onto the previous published version (ctx.fetch_active) -- or, before one exists, the committed
 # seed -- so the published workbook accumulates every month ever seen (accumulate_history).
 #
-# Known, out of scope here: sheets 42-59 are three identical copies of the carfentanil tables (the
-# Carfentanil/Xylazine/Medetomidine drug toggle on the Fentanyl Detected page never takes effect), and
-# show_as_table() output is truncated at ~20 rows because the popout's interactive grid is virtualised.
+# Known, out of scope here: show_as_table() output is truncated at ~20 rows because the popout's
+# interactive grid is virtualised. (The Carfentanil/Xylazine/Medetomidine toggle on the Fentanyl
+# Detected page does take effect since the report republished in Oct 2026: it gives three different
+# sets of tables. Before that the three sets were identical copies of the carfentanil tables.)
 
 # The Coroners Service republishes the dashboard under a NEW Power BI link from time to time (the old
 # link then answers "key not found"), so the link is never hard-coded: every scrape starts at their
@@ -641,10 +642,7 @@ def scrape_pages(driver, data_until, log, expected_pages=19):
     grids = grid_html()
     for grid in grids:
         table = bs4.BeautifulSoup(grid, "html.parser")
-        try:
-            tables.append(parse_powerBI_table(table))
-        except:
-            tables.append(parse_powerBI_table(table, "monthly", data_until=data_until))
+        tables.append(parse_table_either_header(table, data_until))
 
     # Place of Injury Page: No toggles, but there's a Number/Percent for each year
     next_button.click()
@@ -913,6 +911,21 @@ def parse_powerBI_table(table, extra_header=None, special_rows = False, full_tit
             row_data = [row_header, *row_data]
         table_dataframe.loc[len(table_dataframe)] = row_data
     return table_title, table_dataframe
+
+
+def parse_table_either_header(table, data_until):
+    """A table from a page that mixes plain tables with one whose header is monthly (Township of
+    Injury): read it plainly, and as a monthly table when that does not fit. A monthly table has
+    two header rows, so read plainly its month row is taken for a data row. On the live dashboard
+    (run of 2026-12-22, the November 2026 report) that row has no row header: AttributeError. The
+    other errors a table of the wrong shape can raise (cells that do not match the columns, a
+    missing cell or key, a None where text was expected) are answered the same way, since the
+    Coroners reshape the report from time to time. Anything else, the worker's time limit
+    included, is not swallowed."""
+    try:
+        return parse_powerBI_table(table)
+    except (AttributeError, ValueError, LookupError, TypeError):
+        return parse_powerBI_table(table, "monthly", data_until=data_until)
 
 
 def main(argv=None):

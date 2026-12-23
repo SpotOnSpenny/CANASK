@@ -38,7 +38,7 @@ class LocalStorage:
     def put(self, local_path, key):
         dest = self._path(key)
         if os.path.exists(dest):
-            raise FileExistsError(key)   # mirrors the no-overwrite rule the S3 key enforces by policy
+            raise FileExistsError(key)   # mirrors the no-overwrite check S3Storage.put makes
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copyfile(local_path, dest)
 

@@ -128,6 +128,20 @@ class Layer:
     floor: int = 0
     period: str = ""
 
+    def __post_init__(self):
+        # The three kinds read different fields (municipal._layer_block), so a combination that
+        # belongs to none of them is refused here instead of being ignored there: a floor on a
+        # layer that is not `timed` would never be applied, and its small counts would be sent.
+        if self.floor < 0:
+            raise ValueError(f"layer {self.key}: a floor cannot be negative")
+        if self.floor and not self.timed:
+            raise ValueError(f"layer {self.key}: a floor needs timed=True (only a monthly series is added up "
+                             "on the server)")
+        if self.floor and len(self.bases) != 1:
+            raise ValueError(f"layer {self.key}: a layer with a floor has one basis, its count")
+        if self.period and self.timed:
+            raise ValueError(f"layer {self.key}: `period` names a window; a timed layer offers its own periods")
+
 
 @dataclass(frozen=True)
 class Breakdown:

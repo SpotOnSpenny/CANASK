@@ -182,8 +182,9 @@ def _coroners_validate(path):
     `custom` contract, tier 2 skips its row-drop/revision checks (they need column-keyed frames);
     the hash and data_until checks still apply. For SCHEDULED scrapes monthly history only grows by
     construction (merge_monthly) and a vanished table is a reject (here, and in accumulate_history),
-    so a silent shrink is covered there -- but an Upload skips the merge, so an uploaded raw
-    13-month workbook replaces the accumulated history unchecked (see the warning in
+    so a silent shrink is covered there. An Upload skips the merge, so an uploaded raw 13-month
+    workbook would replace the accumulated history: tier 2's history check
+    (_coroners_history_compare, the contract's `compare`) holds such a file (see the warning in
     bcCoronersReport's module docstring). Lazy import keeps Selenium-free web images importing this
     module."""
     from data_scraping.sources.bcCoronersReport import read_tables
@@ -443,7 +444,7 @@ def _sk_cells(path):
     from data_scraping.sources.skPubCentre import cells
     return cells(path)
 
-SOURCES = {spec.key: spec for spec in (
+_SPECS = (
     SourceSpec("nationalHealthInfobase", "Health Infobase (national)", "v1",
                "Health Infobase - Health data in Canada", 92,
                scrape="data_scraping.sources.nationalHealthInfobase:scrape",
@@ -524,7 +525,40 @@ SOURCES = {spec.key: spec for spec in (
                "Manitoba Health", 120, time_limit=300,
                scrape="data_scraping.sources.mbHarmsReport:scrape",
                contract=MANITOBA_REPORT_CONTRACT),
-)}
+)
+
+KINDS = ("v1", "das")
+
+
+def registry_problems(specs):
+    """What is wrong with a list of SourceSpecs, as sentences (none = fine). Checked when this module
+    is imported, so a mistake in an entry stops the app at start instead of surfacing in a run:
+    - a kind nothing rebuilds would skip tier 2's row checks and then fail at publish;
+    - a key is also the token in its files' names (<scraped>_<until>_<key>.<ext>): bootstrap only
+      reads letters there;
+    - pull_data finds a source's file by `key in file name`, so a key inside another key would read
+      the other source's file;
+    - a repeated key would silently replace the earlier entry."""
+    problems = []
+    keys = [spec.key for spec in specs]
+    for spec in specs:
+        if spec.kind not in KINDS:
+            problems.append(f"{spec.key}: kind {spec.kind!r} is not one of {', '.join(KINDS)}")
+        if not (spec.key.isascii() and spec.key.isalpha()):
+            problems.append(f"{spec.key}: a key is letters only (it is the token in the file name)")
+    for key in sorted(set(keys)):
+        if keys.count(key) > 1:
+            problems.append(f"{key}: registered {keys.count(key)} times")
+        inside = sorted(other for other in set(keys) if other != key and key in other)
+        if inside:
+            problems.append(f"{key}: is part of the key {', '.join(inside)}, so their files would be mixed up")
+    return problems
+
+
+if registry_problems(_SPECS):
+    raise ValueError("data_scraping.registry: " + "; ".join(registry_problems(_SPECS)))
+
+SOURCES = {spec.key: spec for spec in _SPECS}
 
 
 def get_source(key):

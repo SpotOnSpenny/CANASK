@@ -200,6 +200,49 @@ class TestACityIsOneDescription:
             json.dumps(js_fixtures.municipal_pages())), "run: python -m tests.js_fixtures"
 
 
+class TestLayerKinds:
+    """A Layer is a window, a monthly series, or a monthly series with a floor; a combination
+    that is none of them is refused when the description is written."""
+
+    @staticmethod
+    def layer(bases=None, **kind):
+        from data_viz.municipal_spec import Basis, Layer
+        return Layer("k", "Label", "Short", "src", "Source", "metric",
+                     bases or (Basis("count", "Count", "patients"),), "note", "harm", **kind)
+
+    def test_the_three_kinds_are_accepted(self):
+        self.layer()
+        self.layer(period="latest 12 months")
+        self.layer(timed=True)
+        self.layer(timed=True, floor=5)
+
+    def test_a_floor_without_timed_is_refused(self):
+        # It would take the window branch, which never reads the floor: small counts would be sent.
+        with pytest.raises(ValueError, match="needs timed=True"):
+            self.layer(floor=5)
+
+    def test_a_negative_floor_is_refused(self):
+        with pytest.raises(ValueError, match="cannot be negative"):
+            self.layer(timed=True, floor=-1)
+
+    def test_a_floor_with_two_bases_is_refused(self):
+        from data_viz.municipal_spec import Basis
+        two = (Basis("count", "Total", "needles"), Basis("permonth", "Per month", "needles a month"))
+        self.layer(two, timed=True)
+        with pytest.raises(ValueError, match="one basis"):
+            self.layer(two, timed=True, floor=5)
+
+    def test_a_named_window_on_a_timed_layer_is_refused(self):
+        with pytest.raises(ValueError, match="offers its own periods"):
+            self.layer(timed=True, period="latest 12 months")
+
+    def test_every_real_layer_is_one_of_the_kinds(self):
+        # Building the descriptions ran the checks; this states what they hold today.
+        for city in municipal.CITIES.values():
+            for layer in city.layers:
+                assert not layer.floor and not (layer.period and layer.timed)
+
+
 class TestPeriodsOnOffer:
     MONTHS = [f"{year}-{month:02d}" for year in (2024, 2025, 2026) for month in range(1, 13)][3:26]   # Apr 2024..Feb 2026
 

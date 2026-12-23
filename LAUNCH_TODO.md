@@ -112,14 +112,22 @@ blast radius:
       (idempotent by content hash — safe to re-run). Watch for its `WARNING:` lines: a V1 publish needs
       an active version of every source its targets read (population estimates included), not just the
       ones with a `DataSources` row.
-- [ ] **Subscribe to the nightly report**: on the Data Updates page (`/v1/admin/data-updates`), toggle
-      "Email me the nightly report" for at least one active site admin, so silence itself becomes a
-      signal something's wrong.
-- [ ] **Onboard sources one at a time**, per the rollout order in
-      `docs/superpowers/specs/2026-09-24-scrape-orchestration-design.md §3/§7`: **Run now** on the Data
-      Updates page → verify the run log + dashboard → enable scheduled scraping → watch a few nightly
-      reports come back clean (`no_new_data`/`published`) → enable auto-publish → move to the next
-      source. `drugChecking` and `nationalDAS` have no scraper; they're usable via **Upload** immediately.
+- [ ] **Rebuild the drug checking charts** right after the first `prod-up` of this release
+      (`make prod-gen-visuals only=canada`, `DEPLOY_LIGHTSAIL.md §12` step 7): they have no data until
+      then.
+- [ ] **Subscribe to the nightly report**: each site admin who should get it turns it on under
+      My account → Notifications → Pipeline report. It is off by default, and with nobody subscribed
+      no report is sent — so at least one active site admin must have it on, or silence stops being a
+      signal that something's wrong.
+- [ ] **Onboard sources one at a time**: **Run now** on the Data Updates page → Publish the held run →
+      verify the run log + dashboard → turn Scheduled on → watch a few nightly reports come back clean
+      ("No new data" / "Published") → turn Auto-publish on → move to the next source. Publish a source's
+      first version *before* turning Scheduled on. Order: BC Coroners → population estimates → Nova
+      Scotia → BC DrugSense (its first pull is the full history) → Saskatchewan, then the rest, and
+      the Ottawa and Winnipeg sources (`DEPLOY_LIGHTSAIL.md §12` step 8). `drugChecking`, `nationalDAS`
+      and `onODPRN` have no scraper; they're usable via **Upload** immediately (`onODPRN` after its
+      converter, see `UPDATE_PROD.md` procedure B). What each state and button means:
+      `DATA_UPDATES.md`.
 - [ ] **Schedule regular backups**: host cron running `deploy/backup.sh` (gzip + S3 upload + local
       pruning — see `DEPLOY_LIGHTSAIL.md §9` for the cron line).
 - [ ] Note: after `flask drop-db` you must `flask db stamp base` before `db upgrade` (Alembic stays

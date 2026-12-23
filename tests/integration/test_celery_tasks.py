@@ -7,6 +7,7 @@ from celery_worker.tasks.invite_jwt_expiry import expire_invite
 from celery_worker.tasks import data_collection
 from data_scraping import registry, orchestrator
 from data_viz import celery as celery_app
+from data_viz.database.models import ScrapeRun
 
 from tests.factories import make_invite
 
@@ -62,11 +63,11 @@ def test_scrape_tasks_route_to_scrape_queue():
 def test_nightly_refresh_enqueues_only_enabled_automated_sources(db_session, monkeypatch):
     sent = []
     monkeypatch.setattr(data_collection, "enqueue_scrape", lambda key, trigger, user_id=None: sent.append((key, trigger)))
-    spec = registry.get_source("nationalHealthInfobase")
-    monkeypatch.setattr(registry, "automated_sources", lambda: [spec])
-    orchestrator.set_setting(spec.key, "schedule_enabled", True, None)
+    on, off = registry.get_source("nationalHealthInfobase"), registry.get_source("nsRatesFatalities")
+    monkeypatch.setattr(registry, "automated_sources", lambda: [on, off])
+    orchestrator.set_setting(on.key, "schedule_enabled", True, None)       # `off` keeps the default: not scheduled
     data_collection.nightly_refresh()
-    assert sent == [("nationalHealthInfobase", "schedule")]
+    assert sent == [("nationalHealthInfobase", ScrapeRun.TRIGGER_SCHEDULE)]
 
 
 def test_enqueue_scrape_applies_time_limits(monkeypatch):

@@ -281,6 +281,68 @@ test("a monthly layer with no floor shows every count, however small", async () 
     assert.deepEqual(page.errors, []);
 });
 
+test("on an average-per-month basis only a neighbourhood with nothing recorded is shown as none", async () => {
+    // Ottawa's needles: 5 in a year is 0.4 a month, which is not "none".
+    const ready = report();
+    const ids = HOODS.ottawa, keys = Object.keys(ready.hood_months.needles);
+    keys.forEach((month, i) => {
+        ready.hood_months.needles[month] = [[ids[0], 0], [ids[1], i === keys.length - 1 ? 5 : 0], [ids[2], 0],
+            [ids[3], 30], [ids[4], 60], [ids[5], 90]];
+    });
+    const page = await open("ottawa", ready);
+    const select = page.$("#muni-layer"); select.value = "needles";
+    select.dispatchEvent(new page.window.Event("change", { bubbles: true }));
+    page.all("#muni-basis button").find((b) => b.textContent === "Per month").click();
+    const fill = (index) => page.all("#muni-hoods path.hood")[index].getAttribute("fill");   // drawn in the map's order
+    assert.equal(fill(0), fill(2), "two neighbourhoods with none share the lowest shade");
+    assert.notEqual(fill(1), fill(0), "0.4 a month is not shaded as none");
+    const cells = page.all("#muni-legend .scale div").map((cell) => cell.textContent);
+    assert.equal(cells[0], "none");
+    assert.match(cells[1], /^under /, "the class above zero says what it runs up to");
+    // The same layer as a count keeps its whole-number classes.
+    page.all("#muni-basis button").find((b) => b.textContent === "Total").click();
+    assert.equal(page.all("#muni-legend .scale div")[0].textContent, "none");
+    assert.doesNotMatch(page.$("#muni-legend .scale").textContent, /to under/);
+    assert.deepEqual(page.errors, []);
+});
+
+test("a latest figure above a recent average of zero reads as above it, with no percentage", async () => {
+    const ready = report();
+    ready.series.deaths_weekly = weeks(120, (i) => (i === 119 ? 2 : i >= 115 ? 0 : 3));
+    const page = await open("ottawa", ready);
+    page.$(".toolbar [data-value='recent']").click();
+    const row = page.all("#muni-tabpanel table.glance tbody tr")[0];
+    assert.match(row.querySelector("td.cmp").textContent, /^Above the recent average/);
+    assert.doesNotMatch(row.querySelector("td.cmp").textContent, /%|Close to/);
+    assert.equal(row.querySelector("td.cmp .vs").className, "vs vs-above");
+    // Zero after a run of zeros is still close to it.
+    const flat = report();
+    flat.series.deaths_weekly = weeks(120, (i) => (i >= 115 ? 0 : 3));
+    const same = await open("ottawa", flat);
+    same.$(".toolbar [data-value='recent']").click();
+    assert.match(same.all("#muni-tabpanel table.glance tbody tr")[0].querySelector("td.cmp").textContent, /^Close to the recent average/);
+    assert.deepEqual(page.errors.concat(same.errors), []);
+});
+
+test("a layer's periods are cut from every month it covers, and only the newest year is 'so far'", async () => {
+    // Winnipeg's layers belong to no monthly measure, so the server sends the months they cover.
+    const ready = report("winnipeg");
+    const layer = ready.layers.find((l) => l.key === "opioids");
+    const all = Object.keys(ready.hood_months.opioids);            // Jan 2024 to Jun 2026
+    layer.months = all.slice(2);                                    // the layer starts in Mar 2024
+    delete ready.hood_months.opioids["2025-10"];                    // a month in which no neighbourhood had any
+    delete ready.hood_months.opioids["2024-01"]; delete ready.hood_months.opioids["2024-02"];
+    const page = await open("winnipeg", { winnipeg: ready });
+    assert.deepEqual(page.all("#muni-period option").map((o) => o.textContent),
+        ["Latest 12 months", "Latest 3 months", "Latest month", "2026 so far", "2025", "2024, in part"]);
+    assert.match(page.$("#muni-legend").textContent, /Jul 2025 to Jun 2026/, "the empty month is still one of the twelve");
+    // Without the list (an older payload) the months are those with a figure, as before.
+    delete layer.months;
+    const older = await open("winnipeg", { winnipeg: ready });
+    assert.match(older.$("#muni-legend").textContent, /Jun 2025 to Jun 2026/);
+    assert.deepEqual(page.errors.concat(older.errors), []);
+});
+
 test("a layer with a floor shows a small count as held back, and a place with none as zero", async () => {
     const page = await open("winnipeg", { winnipeg: report("winnipeg", { floor: 5 }) });
     const hoods = page.all("#muni-hoods path.hood"), fills = hoods.map((p) => p.getAttribute("fill"));

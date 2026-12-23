@@ -1,6 +1,7 @@
 # What a scraper gets (ScrapeContext) and returns (ScrapeResult). Scrapers write into work_dir only;
 # the orchestrator owns validation, archiving, and publishing.
 
+import datetime
 import logging
 from dataclasses import dataclass
 
@@ -19,6 +20,18 @@ class ScrapeResult:
     data_until: object = None
     scraped_on: object = None
     reason: str | None = None
+
+    def __post_init__(self):
+        # Checked here, where the scraper builds it: a missing date would otherwise fail later, in
+        # the archive's key, as a TypeError that says nothing about the scraper.
+        if self.kind not in ("new_data", "no_new_data"):
+            raise ValueError(f"unknown ScrapeResult kind {self.kind!r}")
+        if self.kind == "new_data":
+            if not self.path:
+                raise ValueError("a new_data result needs the path of the file it wrote")
+            for name in ("data_until", "scraped_on"):
+                if not isinstance(getattr(self, name), datetime.date):
+                    raise ValueError(f"a new_data result needs {name} as a date, got {getattr(self, name)!r}")
 
     @classmethod
     def new_data(cls, path, data_until, scraped_on):

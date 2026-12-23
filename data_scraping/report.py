@@ -1,9 +1,12 @@
-# The nightly Data Updates email -- the pipeline's ONLY email. Sent every morning even when nothing
-# ran, so its absence is itself the "beat/workers are down" alarm.
+# The nightly Data Updates report for the site admins who switched it on (My account ->
+# Notifications). The per-user "new data" email is data_scraping/notify.py. Sent every morning to its
+# subscribers even when nothing ran, so its absence is itself the "beat/workers are down" alarm; with
+# no subscriber nothing is sent.
 
 import datetime
 
 from flask import current_app
+from sqlalchemy import and_, or_
 
 from data_scraping import registry
 from data_scraping.orchestrator import _now, settings_for
@@ -24,7 +27,13 @@ def collect_report(now, hidden=frozenset()):
     """The report's data. `hidden`: source keys to leave out entirely (runs, issues, notices and the
     status line) -- the restricted sources this report's recipients are outside the agreement of."""
     start = now - WINDOW
-    runs = (ScrapeRun.query.filter(ScrapeRun.started_at >= start, ScrapeRun.started_at < now)
+    # A run belongs to the day it started AND to the day it reached its outcome. A version held at
+    # 01:00 and published by hand after that morning's report started before this window, and
+    # finished_at moves to the moment of the publish (or of the failed publish): selected by
+    # started_at alone it was reported as held and then never as updated, or as failed.
+    runs = (ScrapeRun.query
+            .filter(or_(and_(ScrapeRun.started_at >= start, ScrapeRun.started_at < now),
+                        and_(ScrapeRun.finished_at >= start, ScrapeRun.finished_at < now)))
             .order_by(ScrapeRun.started_at).all())
     runs = [run for run in runs if run.source_key not in hidden]
     ran = [{"source": _label(r.source_key), "trigger": r.trigger, "status": r.status,
@@ -44,9 +53,10 @@ def collect_report(now, hidden=frozenset()):
         if key in hidden:
             continue
         settings = settings_for(key)
-        # History uploads are left out: an older month going in is not the source being updated.
+        # Only a version that went live counts. An older month added to the history is not the
+        # source being updated, and neither is a roll back, after which the data is older.
         last_published = (ScrapeRun.query.filter_by(source_key=key, status=ScrapeRun.STATUS_PUBLISHED)
-                          .filter(ScrapeRun.trigger != ScrapeRun.TRIGGER_HISTORY)
+                          .filter(ScrapeRun.trigger.in_(ScrapeRun.LIVE_TRIGGERS))
                           .order_by(ScrapeRun.finished_at.desc()).first())
         stale_days = (now - last_published.finished_at).days if last_published and last_published.finished_at else None
         status.append({

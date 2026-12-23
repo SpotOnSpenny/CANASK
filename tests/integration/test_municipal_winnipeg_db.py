@@ -112,6 +112,72 @@ class TestTheCleaner:
         assert "the map does not have: Nowhere Park" in capsys.readouterr().out
         assert counts(OPIOIDS)["2026-02"] == 3
 
+    def test_a_substance_the_table_no_longer_lists_is_refused_not_written_as_zeros(self, db_session, tmp_path,
+                                                                                   monkeypatch):
+        # The source respells "Opioids": every opioid month since 2023 would otherwise become 0.
+        import tests.winnipeg_files as files
+        rows = [{**row, "substance": "Opioid" if row["substance"] == "Opioids" else row["substance"]}
+                for row in files.SUBSTANCE_ROWS]
+        monkeypatch.setattr(files, "SUBSTANCE_ROWS", rows)
+        report_row()
+        with pytest.raises(ValueError, match="no rows for Opioids"):
+            build(write_winnipeg_files(tmp_path))
+        assert DataPoints.query.count() == 0
+
+    def test_a_substance_the_page_does_not_chart_is_no_reason_to_refuse(self, db_session, tmp_path, monkeypatch):
+        import tests.winnipeg_files as files
+        extra = {**files.SUBSTANCE_ROWS[0], "incident_number": 2600900, "substance": "Inhalants"}
+        monkeypatch.setattr(files, "SUBSTANCE_ROWS", [*files.SUBSTANCE_ROWS, extra])
+        report_row()
+        build(write_winnipeg_files(tmp_path))
+        assert counts(OPIOIDS) == {"2025-12": 1, "2026-01": 6, "2026-02": 3}
+
+    def test_each_table_is_whole_only_up_to_its_own_newest_day(self, db_session, tmp_path, monkeypatch):
+        # The naloxone table stops on Wednesday, February 11 while the substance table runs to
+        # March 15: its February and its week of February 9 are not whole, so they are not written
+        # (a gap, not a low count), and the substance counts are unchanged.
+        import tests.winnipeg_files as files
+        monkeypatch.setattr(files, "NALOXONE_ROWS", files.NALOXONE_ROWS[:-1])
+        report_row()
+        build(write_winnipeg_files(tmp_path))
+
+        def periods(metric, grain):
+            return {p.time_frame for p in DataPoints.query.filter_by(data_metric=metric, geo_type="city",
+                                                                    time_frame_type=grain)
+                    .filter(DataPoints.dimension_type.is_(None))}
+        assert max(periods(NALOXONE, "month")) == "2026-01" and max(periods(NALOXONE, "week")) == "2026-02-02"
+        assert max(periods(OPIOIDS, "month")) == "2026-02" and max(periods(OPIOIDS, "week")) == "2026-03-09"
+        assert counts(NALOXONE) == {"2026-01": 5}
+        assert counts(NALOXONE, WINNIPEG_NEIGHBOURHOOD_GEO_TYPE) == {("spence", "2026-01"): 5}
+
+    def test_an_empty_table_is_refused(self, db_session, tmp_path, monkeypatch):
+        import tests.winnipeg_files as files
+        monkeypatch.setattr(files, "NALOXONE_ROWS", [])
+        report_row()
+        with pytest.raises(ValueError, match="naloxone table has no rows"):
+            build(write_winnipeg_files(tmp_path))
+
+    def test_an_age_group_the_chart_has_no_row_for_is_reported(self, db_session, tmp_path, monkeypatch, capsys):
+        # "Unknown" is the source's own word and is expected; a band it adds or respells is not.
+        import tests.winnipeg_files as files
+        rows = [dict(row) for row in files.SUBSTANCE_ROWS]
+        rows[1]["age"], rows[2]["gender"] = "25-29", "Another gender"      # two January opioid patients
+        monkeypatch.setattr(files, "SUBSTANCE_ROWS", rows)
+        report_row()
+        build(write_winnipeg_files(tmp_path))
+        said = capsys.readouterr().out
+        assert "  ! Winnipeg age group(s) the age and gender chart has no row for: 25-29." in said
+        assert "  ! Winnipeg gender(s) the age and gender chart has no column for: Another gender." in said
+
+    def test_the_files_own_unknowns_are_not_reported(self, built, capsys):
+        assert "age and gender chart" not in capsys.readouterr().out
+
+    def test_without_the_report_row_the_build_fails_and_says_what_to_run(self, db_session, tmp_path):
+        # A publish must not finish as "Published" with nothing written.
+        with pytest.raises(LookupError, match="flask define-visuals"):
+            build(write_winnipeg_files(tmp_path))
+        assert DataPoints.query.count() == 0
+
     def test_a_report_file_without_a_figure_the_page_draws_is_refused(self, db_session, tmp_path):
         report_row()
         rows = [row for row in REPORT_ROWS if row[:2] != ("take_home_naloxone_kits", "Winnipeg")]
@@ -163,6 +229,31 @@ class TestThePayload:
         # A count of 1 or 2 is sent as it is. A place with none in a month is not listed.
         assert report["hood_months"]["opioids"] == {
             "2025-12": [["spence", 1]], "2026-01": [["spence", 6]], "2026-02": [["west-broadway", 2]]}
+
+    def test_a_monthly_layer_lists_every_month_it_covers(self, report):
+        # The page cuts "latest 12 months" from this list. Months with no neighbourhood count (all
+        # of 2023 to November 2025 here) are still months.
+        layers = {layer["key"]: layer for layer in report["layers"]}
+        assert layers["opioids"]["months"][0] == "2023-01" and layers["opioids"]["months"][-1] == "2026-02"
+        assert len(layers["opioids"]["months"]) == 38
+        assert layers["alcohol"]["months"] == layers["opioids"]["months"]
+
+    def test_a_layer_given_a_floor_is_added_up_here_and_holds_small_counts_back(self, built, monkeypatch):
+        # No city sets a floor today; this keeps the server's side of one working. Spence has 1
+        # opioid patient in 2025 and 6 in 2026; West Broadway has 2 in 2026.
+        import dataclasses
+        floored = dataclasses.replace(CITY, layers=tuple(
+            dataclasses.replace(layer, floor=5) if layer.key == "opioids" else layer for layer in CITY.layers))
+        report = municipal.build_report(floored, make_user())
+        assert report["ready"] is True
+        opioids = {layer["key"]: layer for layer in report["layers"]}["opioids"]
+        assert opioids["floor"] == 5 and "months" not in opioids
+        values = {period["key"]: period["values"] for period in opioids["periods"]}
+        assert values["2026"] == {"spence": [6], "west-broadway": [None]}      # 6 is sent, 2 is not
+        assert values["2025"] == {"spence": [None]}                             # 1 is not
+        assert values["last12"] == {"spence": [7], "west-broadway": [None]}
+        assert "opioids" not in report["hood_months"]                            # its months never leave the server
+        assert sorted(report["hood_months"]) == ["alcohol", "meth", "naloxone"]
 
     def test_age_groups_and_genders_for_each_period(self, report):
         tables = {table["key"]: table for table in report["breakdowns"]}

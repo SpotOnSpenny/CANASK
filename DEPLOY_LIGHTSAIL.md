@@ -183,11 +183,15 @@ make prod-up            # rebuilds images and recreates only changed containers
 Prod now runs the scrape pipeline itself: `beat` schedules nightly scrapes, a dedicated `scrape-worker`
 service runs them one at a time (headless Chromium), and every scraped/uploaded file is archived to S3
 forever — the DB (`ScrapeRun.is_active`) says which archived object the site is built from. See
-`CLAUDE.md`'s "Scrape pipeline" section for the full architecture; this section is just the AWS setup.
+`DATA_UPDATES.md` for how a run moves from scrape or upload to the live site (states, Publish, Roll
+back), and the header comments of `data_scraping/orchestrator.py`, `registry.py` and `checks.py` for the
+code; this section is just the AWS setup.
 
-1. **Create the bucket** (e.g. `canask-scrapes`): default settings, **Block all public access ON**,
-   **versioning OFF** (the app itself never overwrites or deletes an object — versioning would only add
-   cost, not safety).
+1. **Create the bucket** (e.g. `canask-scrapes`): default settings, **Block all public access ON**.
+   **Versioning** is your call: the app never overwrites or deletes an object, but that is the app's
+   own check (it looks for the key before it uploads), not something the key below is unable to do.
+   Turn versioning on if the archive must survive a leaked key or a bug; leave it off to save the cost.
+   With versioning on, make the lifecycle rule in step 3 also expire noncurrent versions.
 2. **Create the IAM user** `canask-scrape` (separate from the SES sender key and the backup-script key —
    least privilege per credential) with this inline policy:
    ```json
@@ -195,8 +199,9 @@ forever — the DB (`ScrapeRun.is_active`) says which archived object the site i
      {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": "arn:aws:s3:::<bucket>"},
      {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": "arn:aws:s3:::<bucket>/*"}]}
    ```
-   Deliberately **no `s3:DeleteObject`** — a compromised app key (or a bug) can never delete an archived
-   scrape. Create an access key for this user.
+   Deliberately **no `s3:DeleteObject`** — the app key cannot delete an archived scrape. It **can
+   overwrite** one (`s3:PutObject` covers an existing key, and with versioning off the old object is
+   gone); only the app's own existence check stops that. Create an access key for this user.
 3. **Add a lifecycle rule** scoped to prefixes `prod/incoming/` and `dev/incoming/` (if you also point a
    dev stack at the same bucket): **expire current versions after 7 days**. `incoming/` holds uploads
    awaiting tier-1 validation; this is the only prefix ever cleared, and only by this rule — the app key
@@ -215,6 +220,10 @@ forever — the DB (`ScrapeRun.is_active`) says which archived object the site i
    If you raise `SCRAPE_UPLOAD_MAX_BYTES`, also raise `client_max_body_size` in the
    `/v1/admin/data-updates/sources/` location of `deploy/nginx/canask.conf` (currently 30m) so it stays
    above the app cap. Otherwise nginx rejects over-cap uploads with its own 413, which the page can't display.
+   **nginx only reads that file when its container starts**: it is a single-file bind mount, and
+   `make prod-up` leaves the nginx container in place. After any `git pull` or edit that changes
+   `deploy/nginx/canask.conf`, run `make prod-restart-nginx` (a `nginx -s reload` is not enough: the
+   mount still shows the old file). Until then an upload over nginx's old limit gets the 413 above.
 5. **Bring up the stack** (`make prod-up` — the base compose already builds `scrape-worker` with
    Chromium and the prod override adds `depends_on: init` + `restart: unless-stopped`, same as
    `worker`/`beat`).
@@ -225,10 +234,37 @@ forever — the DB (`ScrapeRun.is_active`) says which archived object the site i
    (V1 sources plus every DAS workbook, oldest first) to this host's `~/CANASK/output/`, then
    `make prod-copy-output` (copies them into the running `web` container) and immediately
    `make prod-bootstrap-sources`. This archives them as each source's initial published+active version —
-   nothing is rebuilt, since the DB already reflects those files. Note: a V1 publish needs an active
+   bootstrap itself rebuilds nothing. Note: a V1 publish needs an active
    version of **every** source its targets read (population estimates included, even though no
    `DataSources` row names it) — `bootstrap-sources` prints a `WARNING:` line for any source still
-   missing one afterwards; scp in the missing file(s) and re-run (idempotent) before the next publish.
-7. From here on, new data arrives via the Data Updates page (`/v1/admin/data-updates`) — nightly
+   missing one afterwards. For a source the restored database was built from, scp in the missing
+   file(s) and re-run (idempotent) before the next publish. For the sources in step 8, and for
+   `onOttawaPolice` and `abSubstanceSurveillance`, the WARNING is expected: they get their first
+   version from **Run now**, not from bootstrap.
+7. **Rebuild the drug checking charts — do not skip this.** While the files are still in the `web`
+   container's `output/`:
+   ```
+   make prod-gen-visuals only=canada
+   ```
+   then open the Drug Checking page and check all three charts draw. This release keys drug checking
+   facts by province instead of by site, and `define-visuals` (run by `init` on every `prod-up`)
+   switches the three charts over to the new key as soon as the code is live. Until the `canada` target
+   is rebuilt they have **no data**. The same applies after any release that changes how a chart's facts
+   are keyed: rebuild that target (`make prod-gen-visuals only=<target>`, or Publish / Roll back of the
+   source on Data Updates).
+8. **Municipal reports (Ottawa, Winnipeg).** Do **not** bootstrap the Ottawa or Winnipeg files: a
+   bootstrapped file is marked live without a rebuild, and a later Run now that finds the same content
+   is "No new data", so the report would never be built. Instead, on the Data Updates page:
+   1. **Run now** for `onOttawaPublicHealth`, `onOttawaOpenData`, `onOttawaParamedic`,
+      `mbWinnipegOpenData` and `mbHarmsReport`.
+   2. **Publish** each run when it shows as Held. A city's page answers "Not ready yet. Waiting
+      for ..." until every one of its files has a published version.
+   3. Open `/v1/municipal` as a site admin and check both cities.
+   4. `define-visuals` created the two reports' entries as **private**, so only site admins see them:
+      set their visibility on the Data Ownership page (under the sources "Ottawa Public Health" and
+      "Winnipeg Fire Paramedic Service").
+   Leave Scheduled off for each of these until its first version is published.
+9. From here on, new data arrives via the Data Updates page (`/v1/admin/data-updates`) — nightly
    scrapes, manual **Run now**, or **Upload** — not by scp'ing files into `output/`. See `UPDATE_PROD.md`
-   procedure B for the day-to-day flow and its scp/`prod-copy-output` fallback.
+   procedure B for the day-to-day flow and its scp/`prod-copy-output` fallback, and `DATA_UPDATES.md`
+   for what each state and button means.

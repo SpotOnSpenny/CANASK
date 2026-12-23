@@ -6,6 +6,7 @@ from celery import shared_task
 
 # Internal Imports
 from data_scraping import orchestrator, registry
+from data_viz.database.models import ScrapeRun
 
 
 def enqueue_scrape(key, trigger, user_id=None):
@@ -60,7 +61,7 @@ def nightly_refresh():
     queued = []
     for spec in registry.automated_sources():
         if orchestrator.settings_for(spec.key).schedule_enabled:
-            enqueue_scrape(spec.key, "schedule")
+            enqueue_scrape(spec.key, ScrapeRun.TRIGGER_SCHEDULE)
             queued.append(spec.key)
     return f"queued: {', '.join(queued) or 'none'}"
 

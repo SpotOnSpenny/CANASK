@@ -2,16 +2,22 @@
 # Data Updates routes are thin wrappers around these functions, which own every ScrapeRun transition.
 #
 #   run_source:     lock -> scrape -> tier 1 -> tier 2 -> archive -> publish | hold
-#   create_upload_run/process_upload: incoming/ -> tier 1 -> scrapes/ -> tier 2 -> publish | hold
+#   create_upload_run/process_upload: incoming/ -> tier 1 -> tier 2 -> scrapes/ -> publish | hold
+#                   (content identical to the live version is no_new_data and is never archived)
 #   publish_run:    flip is_active + rebuild in ONE transaction (the FactWriter/DAS ingest commit is
 #                   the commit); any failure rolls the flip back with it, so the site keeps serving
 #                   the previous version.
+#
+# DATA_UPDATES.md (repository root) describes the states and what each action does to them.
 
+import contextlib
 import datetime
+import io
 import logging
 import os
 import re
 import shutil
+import sys
 import tempfile
 import traceback
 
@@ -24,6 +30,9 @@ logger = logging.getLogger(__name__)
 
 FAILURE_PAUSE_THRESHOLD = 3
 SWEEP_MARGIN = datetime.timedelta(minutes=15)
+# An upload waits as "validating" until the single-lane scrape worker reaches it, which can be a
+# while behind a long scrape. Past this it was never going to be picked up (its message was lost).
+VALIDATING_LIMIT = datetime.timedelta(hours=6)
 
 
 def _now():
@@ -74,8 +83,11 @@ def _seen_on(current):
     (Open Ottawa republishes unchanged tables every week) would be re-pulled in full every night,
     because the live version's own date never moves. Matching on the content hash keeps it right
     after a rollback: only runs identical to what is live NOW count. Only real scrapes count: an
-    identical Upload is dated the day it was uploaded, which says nothing about the source."""
-    dates = [current.scraped_on]
+    Upload is dated the day it was uploaded, which says nothing about the source, whether it is the
+    live version itself or a later identical one. (Counting a live upload's date made every scraper
+    answer "nothing new" until the source next changed, when the uploaded file was older than what
+    the source already had.) None = nothing is known, so the next scrape pulls and tier 2 decides."""
+    dates = [] if current.trigger == ScrapeRun.TRIGGER_UPLOAD else [current.scraped_on]
     if current.content_hash:
         dates.append(db.session.query(db.func.max(ScrapeRun.scraped_on))
                      .filter(ScrapeRun.source_key == current.source_key,
@@ -100,15 +112,19 @@ def _default_lock(key, ttl):
     return lambda: client.delete(name)
 
 
+def _count_failure(settings):
+    settings.consecutive_failures += 1
+    if settings.consecutive_failures >= FAILURE_PAUSE_THRESHOLD and settings.schedule_enabled:
+        settings.schedule_enabled = False
+        settings.paused_reason = f"{FAILURE_PAUSE_THRESHOLD} consecutive failures"
+
+
 def _record_failure(run, message, settings, counts=True):
     run.status = ScrapeRun.STATUS_FAILED
     run.error = message
     run.finished_at = _now()
     if counts:
-        settings.consecutive_failures += 1
-        if settings.consecutive_failures >= FAILURE_PAUSE_THRESHOLD and settings.schedule_enabled:
-            settings.schedule_enabled = False
-            settings.paused_reason = f"{FAILURE_PAUSE_THRESHOLD} consecutive failures"
+        _count_failure(settings)
     db.session.commit()
 
 
@@ -142,14 +158,16 @@ def _decide(spec, run, path, work_dir, store, settings):
     outcome = checks.tier2(spec, path, run.data_until, run.content_hash, active)
     run.check_results = (run.check_results or []) + [r.to_dict() for r in outcome.results]
     run.previous_data_until = current.data_until if current else None
-    if outcome.decision == "no_new_data":
+    if outcome.decision == checks.DECISION_NO_NEW_DATA:
         run.status = ScrapeRun.STATUS_NO_NEW_DATA
         run.finished_at = _now()
         db.session.commit()
         return run
     run.s3_key = _archive(store, run, path, "scrapes")
     db.session.commit()
-    if outcome.decision == "hold" or not settings.auto_publish:
+    # Publishes itself only on an explicit "ok": anything else, a decision this code has never heard
+    # of included, waits for a person.
+    if not (outcome.decision == checks.DECISION_OK and settings.auto_publish):
         run.status = ScrapeRun.STATUS_HELD
         run.finished_at = _now()
         db.session.commit()
@@ -164,7 +182,18 @@ def run_source(key, trigger, user_id=None, *, storage=None, lock=None):
         return None
     release = (lock or _default_lock)(key, spec.time_limit + 300)
     if release is None:
-        return None
+        # Another run of this source holds the lock, or a worker that was killed mid-run left it
+        # behind (it expires by itself). Say so in the log instead of leaving "Queued" on the page
+        # for good; it does not count towards the schedule's automatic pause.
+        logger.warning("%s: %s run skipped, another run of this source holds its lock", key, trigger)
+        run = ScrapeRun(source_key=key, trigger=trigger, triggered_by_user_id=user_id,
+                        status=ScrapeRun.STATUS_FAILED, finished_at=_now(), data_source_id=_data_source_id(spec),
+                        error="Not run: another run of this source was in progress, or one that was cut "
+                              f"short has not been cleared yet. That clears by itself within "
+                              f"{(spec.time_limit + 300) // 60} minutes; then run it again.")
+        db.session.add(run)
+        db.session.commit()
+        return run
     run = None
     work_dir = None
     try:
@@ -201,9 +230,18 @@ def run_source(key, trigger, user_id=None, *, storage=None, lock=None):
             run.s3_key = _archive(store, run, result.path, "rejected")
             _record_failure(run, "file failed structure checks", settings)
             return run
-        settings.consecutive_failures = 0
         db.session.commit()
-        return _decide(spec, run, result.path, work_dir, store, settings)
+        run = _decide(spec, run, result.path, work_dir, store, settings)
+        # The count of failures in a row ends only when a run gets all the way through (tier 2 and
+        # the archive included), and a publish that failed is one more of them: a source whose
+        # nightly publish keeps failing must reach the automatic pause too.
+        settings = settings_for(key)
+        if run.status == ScrapeRun.STATUS_PUBLISH_FAILED:
+            _count_failure(settings)
+        else:
+            settings.consecutive_failures = 0
+        db.session.commit()
+        return run
     except Exception:
         # Capture the id BEFORE rollback: rollback() expires/detaches `run`, and if the run row
         # itself never made it into the DB (e.g. the insert's own flush/commit raised -- a bad FK on
@@ -343,6 +381,34 @@ def _rebuild_das_history(spec, run, store):
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+class _Tee(io.TextIOBase):
+    def __init__(self, *streams):
+        self.streams = streams
+
+    def write(self, text):
+        for stream in self.streams:
+            stream.write(text)
+        return len(text)
+
+    def flush(self):
+        for stream in self.streams:
+            stream.flush()
+
+
+def _rebuild_noting_warnings(run, rebuild):
+    """Run `rebuild()` and put what the cleaners warned about on the run. A cleaner prints its
+    warnings as lines that start with "!" (rows left out, a spelling it has no mapping for, a
+    neighbourhood the map does not have); in a pipeline rebuild those only reached the worker's log,
+    so the page and the nightly report showed a clean Published. They still go to the log too."""
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(_Tee(sys.stdout, printed)):
+        rebuild()
+    warnings = [line.strip()[1:].strip() for line in printed.getvalue().splitlines() if line.strip().startswith("!")]
+    if warnings:
+        run.check_results = (run.check_results or []) + [
+            checks.CheckResult("rebuild", checks.LEVEL_WARN, message).to_dict() for message in warnings]
+
+
 REBUILDERS = {"v1": _rebuild_v1, "das": _rebuild_das}
 # What publishing a HISTORY upload runs instead (a source kind with no entry takes none).
 HISTORY_REBUILDERS = {"das": _rebuild_das_history}
@@ -366,12 +432,43 @@ def _reconcile_after_commit(spec):
         db.session.rollback()
 
 
+def _month(day):
+    return day.replace(day=1)
+
+
+def publish_problem(run):
+    """Why this run must not be published now, or None. The checks stored on a held run were made
+    against whatever was live when it was held, and held runs pile up, so the two things that
+    depend on the live version are asked again here, against the version that is live NOW:
+
+    - a version older than the live one never replaces it. That would take the site back in time,
+      and for DAS it would load an older month as current data over the newer records. Going back
+      is what Roll back is for; an older DAS month goes in as "Older data";
+    - an older file added to the history must still be from a month before the live version's (the
+      ingest replaces by month: see _decide_history)."""
+    live = active_run(run.source_key)
+    if live is None or live.id == run.id or run.data_until is None or live.data_until is None:
+        return None
+    if run.trigger == ScrapeRun.TRIGGER_HISTORY:
+        if not _month(run.data_until) < _month(live.data_until):
+            return (f"this file (data until {run.data_until}) is not from a month before the live version's "
+                    f"(data until {live.data_until}), so it cannot be added as older data. Discard it.")
+        return None
+    if run.data_until < live.data_until:
+        return (f"this version (data until {run.data_until}) is older than the live version (data until "
+                f"{live.data_until}). Discard it; to go back to an earlier version use Roll back.")
+    return None
+
+
 def publish_run(run_id, user_id=None, *, storage=None):
     run = db.session.get(ScrapeRun, run_id)
     if run.status not in _PUBLISHABLE_STATUSES:
-        # held = manual publish of a previously-held run; running/validating = the internal
-        # _decide() auto-publish path (mid scrape/upload, before its own status transition).
+        # held = manual publish of a previously-held run; running = the internal _decide()
+        # auto-publish path (mid scrape/upload, before its own status transition).
         raise ValueError(f"run {run_id} is {run.status}, not publishable")
+    problem = publish_problem(run)
+    if problem:
+        raise ValueError(f"run {run_id} not published: {problem}")
     spec = registry.get_source(run.source_key)
     store = storage or storage_mod.get_storage()
     previous = active_run(run.source_key)
@@ -389,12 +486,20 @@ def publish_run(run_id, user_id=None, *, storage=None):
             run.decided_by_user_id, run.decided_at = user_id, _now()
             log_activity(user_id, "scrape_published", run.id,
                          f"Published {run.source_key}{' history' if history else ''} (data until {run.data_until})")
-        (HISTORY_REBUILDERS if history else REBUILDERS)[spec.kind](spec, run, store)
+        rebuilder = (HISTORY_REBUILDERS if history else REBUILDERS)[spec.kind]
+        _rebuild_noting_warnings(run, lambda: rebuilder(spec, run, store))
         settings_for(run.source_key).consecutive_failures = 0
         db.session.commit()
     except Exception:
         db.session.rollback()
         run = db.session.get(ScrapeRun, run_id)
+        if run.status == ScrapeRun.STATUS_PUBLISHED:
+            # The rebuild's own commit went through (it carries this run's new status and the flip
+            # with the facts), and something failed in the moment after it. The version IS live:
+            # calling it "publish failed" would leave a live version with no roll back target, no
+            # "new data" email and a log that says the opposite of the site.
+            logger.exception("run %s was published, but finishing up afterwards failed", run_id)
+            return run
         run.status = ScrapeRun.STATUS_PUBLISH_FAILED
         run.error = traceback.format_exc()
         run.finished_at = _now()
@@ -414,10 +519,13 @@ def _decide_history(spec, run, path, store, settings):
     twice, and then it is held or published like any other run. No comparison with the live
     version: an older month is expected to differ from it."""
     live = active_run(spec.key)
-    if live is None or run.data_until is None or not run.data_until < live.data_until:
+    # By MONTH, not by day: the ingest keeps a newer record only where it came from a later month,
+    # and replaces a whole month's quantitation and NPS rows. A file from the live version's own
+    # month (a mid-month pull, say) would overwrite live data while promising not to.
+    if live is None or run.data_until is None or not _month(run.data_until) < _month(live.data_until):
         newest = f"data until {live.data_until}" if live else "there is none yet"
         run.check_results = (run.check_results or []) + [checks.CheckResult(
-            "history", "fail", f"not older than the live version ({newest}): "
+            "history", "fail", f"not from a month before the live version's ({newest}): "
                                "upload this file as the newest data instead").to_dict()]
         run.s3_key = _archive(store, run, path, "rejected")
         run.status = ScrapeRun.STATUS_REJECTED
@@ -454,33 +562,62 @@ def rollback_candidates(key):
     history uploads (published, but never a live version)."""
     return (ScrapeRun.query
             .filter(ScrapeRun.source_key == key, ScrapeRun.status == ScrapeRun.STATUS_PUBLISHED,
-                    ScrapeRun.trigger.notin_((ScrapeRun.TRIGGER_ROLLBACK, ScrapeRun.TRIGGER_HISTORY)),
-                    ScrapeRun.is_active.is_(False))
+                    ScrapeRun.trigger.in_(ScrapeRun.LIVE_TRIGGERS), ScrapeRun.is_active.is_(False))
             .order_by(ScrapeRun.data_until.desc(), ScrapeRun.id.desc()).all())
 
 
+def live_lineages(key):
+    """{run id: [the versions whose data was loaded while that run was the live one, in the order
+    they went live, ending with the run itself]}, read off the run log in the order things happened.
+    Publishing a version adds it to what was live; a roll back returns to its target's own list.
+    So a version's list never holds one published after it, nor one a roll back had withdrawn before
+    it went live. (The initial import counts each of its files as live in turn, oldest first, which
+    is how the tables it describes were filled.)"""
+    events = (ScrapeRun.query
+              .filter(ScrapeRun.source_key == key, ScrapeRun.status == ScrapeRun.STATUS_PUBLISHED,
+                      ScrapeRun.trigger != ScrapeRun.TRIGGER_HISTORY).all())
+    # finished_at is when a version was published (a held run's moves to the moment it is published)
+    # and when a roll back completed. Publishes and roll backs run one at a time on the scrape queue.
+    events.sort(key=lambda run: (run.finished_at or run.started_at, run.id))
+    current, lineages = [], {}
+    for run in events:
+        if run.trigger == ScrapeRun.TRIGGER_ROLLBACK:
+            current = lineages.get(run.rollback_of_run_id, current)
+        else:
+            current = current + [run]
+            lineages[run.id] = current
+    return lineages
+
+
+def live_before(run):
+    """The version that was live when `run` went live (the one it replaced), or None."""
+    lineage = live_lineages(run.source_key).get(run.id) or []
+    return lineage[-2] if len(lineage) > 1 else None
+
+
 def _replay_das(target, store):
-    """Rebuild das_* from scratch: every published DAS version up to and including `target`, in ONE
-    transaction (the Explorer never sees empty tables). The versions that were live go in oldest
-    first; then everything that was added as history (a history upload, or a legacy-layout month)
-    goes in AS history, the way it was published: the current-layout files first, because history
-    only adds the drug codes it is first to list and a legacy list carries no everyday names.
+    """Rebuild das_* from scratch, in ONE transaction (the Explorer never sees empty tables), as
+    the tables stood when `target` was the live version: the versions that were live up to it
+    (live_lineages: not one published after it, even with the same data-until, and not one a roll
+    back withdrew), in the order they went live; then everything that was added as history (a
+    history upload from a month before the target's, or a legacy-layout month) goes in AS history,
+    the way it was published: the current-layout files first, because history only adds the drug
+    codes it is first to list and a legacy list carries no everyday names.
     The source's dates end on the target's."""
     from data_viz import das_ingest
-    chain = (ScrapeRun.query
+    live = live_lineages(target.source_key).get(target.id) or [target]
+    older = (ScrapeRun.query
              .filter(ScrapeRun.source_key == target.source_key, ScrapeRun.status == ScrapeRun.STATUS_PUBLISHED,
-                     ScrapeRun.trigger != ScrapeRun.TRIGGER_ROLLBACK, ScrapeRun.data_until <= target.data_until)
-             .order_by(ScrapeRun.data_until, ScrapeRun.id).all())
+                     ScrapeRun.trigger == ScrapeRun.TRIGGER_HISTORY).all())
+    older = [run for run in older if _month(run.data_until) < _month(target.data_until)]
+    as_current = [run for run in live if not das_ingest.legacy_layout(run.data_until)]
+    as_history = sorted([run for run in live if das_ingest.legacy_layout(run.data_until)] + older,
+                        key=lambda run: (das_ingest.legacy_layout(run.data_until), run.data_until, run.id))
     work_dir = tempfile.mkdtemp(prefix="replay-das-")
     try:
         das_ingest.clear_das_tables()
-        def as_history(run):
-            return run.trigger == ScrapeRun.TRIGGER_HISTORY or das_ingest.legacy_layout(run.data_until)
-
-        for version in sorted(chain, key=lambda run: (as_history(run), das_ingest.legacy_layout(run.data_until),
-                                                      run.data_until, run.id)):
-            path = _materialize(store, version.s3_key, work_dir)   # names are unique by their dates
-            extra = {"history": True} if as_history(version) else {}
+        for version, extra in [(run, {}) for run in as_current] + [(run, {"history": True}) for run in as_history]:
+            path = _materialize(store, version.s3_key, work_dir)   # removed below: two versions can share a name
             das_ingest.ingest_das_file(path, version.scraped_on, version.data_until, commit=False, **extra)
             os.remove(path)
         das_ingest.stamp_das_source(target.scraped_on, target.data_until)
@@ -492,9 +629,11 @@ def rollback_source(key, target_run_id, user_id, *, storage=None):
     spec = registry.get_source(key)
     store = storage or storage_mod.get_storage()
     target = db.session.get(ScrapeRun, target_run_id)
+    # A version that went live: not a roll back's own log row, and not an older file added to the
+    # history (published, but never a version of the source).
     if target is None or target.source_key != key or target.status != ScrapeRun.STATUS_PUBLISHED \
-            or target.trigger == ScrapeRun.TRIGGER_ROLLBACK:
-        raise ValueError("rollback target must be an earlier published run of this source")
+            or target.trigger not in ScrapeRun.LIVE_TRIGGERS:
+        raise ValueError("rollback target must be an earlier published version of this source")
     # settings_for() commits if it has to create the SourceSettings row -- fetch it BEFORE the log row
     # exists / is_active is touched, so that implicit commit can't prematurely persist the flips below
     # (which would make a later rebuild/replay failure unrecoverable).
@@ -516,16 +655,20 @@ def rollback_source(key, target_run_id, user_id, *, storage=None):
         settings.updated_by_user_id, settings.updated_at = user_id, _now()
         log_activity(user_id, "scrape_rollback", log_row.id,
                      f"Rolled {key} back to run {target.id} (data until {target.data_until})")
-        if spec.kind == "das":
-            _replay_das(target, store)
-        else:
-            REBUILDERS["v1"](spec, target, store)
+        # Set before the rebuild, like publish_run: a V1 rebuild commits by itself, and that commit
+        # must carry the log row's outcome together with the flip and the facts.
         log_row.status = ScrapeRun.STATUS_PUBLISHED
         log_row.finished_at = _now()
+        rebuild = (lambda: _replay_das(target, store)) if spec.kind == "das" else (lambda: REBUILDERS["v1"](spec, target, store))
+        _rebuild_noting_warnings(log_row, rebuild)
         db.session.commit()
     except Exception:
         db.session.rollback()
         log_row = db.session.get(ScrapeRun, log_row.id)
+        if log_row.status == ScrapeRun.STATUS_PUBLISHED:
+            # As in publish_run: the rebuild's commit went through, so the roll back took effect.
+            logger.exception("roll back of %s to run %s took effect, but finishing up afterwards failed", key, target_run_id)
+            return log_row
         log_row.status = ScrapeRun.STATUS_PUBLISH_FAILED
         log_row.error = traceback.format_exc()
         log_row.finished_at = _now()
@@ -582,6 +725,7 @@ def bootstrap_sources(output_dir, *, storage=None):
     db.session.flush()
     for key in {k for k, *_ in found}:
         newest = (ScrapeRun.query.filter_by(source_key=key, status=ScrapeRun.STATUS_PUBLISHED)
+                  .filter(ScrapeRun.trigger.in_(ScrapeRun.LIVE_TRIGGERS))
                   .order_by(ScrapeRun.data_until.desc(), ScrapeRun.id.desc()).first())
         if newest and not newest.is_active and active_run(key) is None:
             newest.is_active = True
@@ -589,12 +733,28 @@ def bootstrap_sources(output_dir, *, storage=None):
     return stats
 
 
+def fail_upload(run_id, message):
+    """An upload that could not be handed to the worker: say so on the run instead of leaving it
+    "validating" with no action that clears it."""
+    run = db.session.get(ScrapeRun, run_id)
+    if run is not None and run.status == ScrapeRun.STATUS_VALIDATING:
+        run.status, run.error, run.finished_at = ScrapeRun.STATUS_FAILED, message, _now()
+        db.session.commit()
+    return run
+
+
 def sweep_stuck_runs(now=None):
-    """Only status == running is swept. A "validating" upload is just queued -- process_upload
-    flips it to running (and commits) the moment a worker actually picks it up, so a worker dying
-    before that point leaves it validating (correctly left alone) rather than orphaned as running."""
+    """A run that is `running` past its time limit lost its worker. A "validating" upload is just
+    queued -- process_upload flips it to running (and commits) the moment a worker actually picks it
+    up -- so it is left alone for VALIDATING_LIMIT, long enough for any queue; past that its message
+    was lost and nothing will ever pick it up."""
     now = now or _now()
     swept = 0
+    for run in ScrapeRun.query.filter(ScrapeRun.status == ScrapeRun.STATUS_VALIDATING).all():
+        if now - run.started_at > VALIDATING_LIMIT:
+            _record_failure(run, "never picked up by a worker (the upload's task was lost): upload the file again",
+                            settings_for(run.source_key), counts=False)
+            swept += 1
     for run in ScrapeRun.query.filter(ScrapeRun.status == ScrapeRun.STATUS_RUNNING).all():
         spec = registry.SOURCES.get(run.source_key)
         limit = datetime.timedelta(seconds=(spec.time_limit if spec else 900)) + SWEEP_MARGIN

@@ -1,6 +1,7 @@
 # External Imports
 from datetime import datetime, timezone
 from flask_login import UserMixin
+from sqlalchemy.orm import validates
 import jwt
 
 # Internal Imports
@@ -537,6 +538,8 @@ class ScrapeRun(db.Model):
     STATUS_DISCARDED = "discarded"
     STATUS_PUBLISH_FAILED = "publish_failed"
     IN_FLIGHT = (STATUS_VALIDATING, STATUS_RUNNING)
+    STATUSES = (STATUS_VALIDATING, STATUS_RUNNING, STATUS_NO_NEW_DATA, STATUS_REJECTED, STATUS_FAILED,
+                STATUS_HELD, STATUS_PUBLISHED, STATUS_DISCARDED, STATUS_PUBLISH_FAILED)
 
     TRIGGER_SCHEDULE = "schedule"
     TRIGGER_MANUAL = "manual"
@@ -545,6 +548,11 @@ class ScrapeRun(db.Model):
     TRIGGER_BOOTSTRAP = "bootstrap"
     # An upload of a file OLDER than the live version: published into the history, never live.
     TRIGGER_HISTORY = "history"
+    TRIGGERS = (TRIGGER_SCHEDULE, TRIGGER_MANUAL, TRIGGER_UPLOAD, TRIGGER_ROLLBACK, TRIGGER_BOOTSTRAP, TRIGGER_HISTORY)
+    # A run that is `published` is one of three things, told apart by its trigger: a version that went
+    # live (these four), an older file added to the history (TRIGGER_HISTORY), or the log row of a
+    # roll back (TRIGGER_ROLLBACK). Anything that means "a version of the source" filters on this.
+    LIVE_TRIGGERS = (TRIGGER_BOOTSTRAP, TRIGGER_SCHEDULE, TRIGGER_MANUAL, TRIGGER_UPLOAD)
 
     id = db.Column(db.Integer, primary_key = True)
     source_key = db.Column(db.String(64), nullable = False, index = True)
@@ -570,6 +578,15 @@ class ScrapeRun(db.Model):
 
     triggered_by = db.relationship("User", foreign_keys = [triggered_by_user_id])
     decided_by = db.relationship("User", foreign_keys = [decided_by_user_id])
+
+    @validates("status", "trigger")
+    def _known_value(self, name, value):
+        # Both columns are free text in the database; a misspelt status would sit outside every
+        # filter (never swept, never listed as held), so it is refused where it is set.
+        known = self.STATUSES if name == "status" else self.TRIGGERS
+        if value not in known:
+            raise ValueError(f"unknown scrape run {name} {value!r}")
+        return value
 
     def __repr__(self):
         return f"<ScrapeRun {self.id} {self.source_key} {self.status}>"
@@ -604,7 +621,8 @@ class SourceNotifications(db.Model):
     # turned the notification on). An email goes out only for a live version with a higher id, and
     # the marker moves only after the email was accepted, so a failed send is retried next morning.
     notified_run_id = db.Column(db.Integer, nullable = True)
-    created_at = db.Column(db.DateTime, nullable = False, default = db.func.current_timestamp())
+    created_at = db.Column(db.DateTime, nullable = False, default = db.func.current_timestamp(),
+                           server_default = db.func.current_timestamp())
 
     user = db.relationship("User")
 

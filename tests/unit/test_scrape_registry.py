@@ -1,3 +1,5 @@
+import glob
+import json
 import os
 import shutil
 
@@ -17,6 +19,61 @@ def test_registry_keys_match_spec_keys():
 def test_every_target_source_is_registered():
     declared = {s for sources in gv.TARGET_SOURCES.values() for s in sources}
     assert declared <= set(registry.SOURCES)
+
+
+class TestRegistryProblems:
+    """registry.registry_problems runs when the module is imported, so a bad entry stops the app at
+    start. The real list has none (the import above would have raised)."""
+
+    @staticmethod
+    def _spec(key, kind="v1"):
+        return registry.SourceSpec(key, key, kind, f"{key} source", 30)
+
+    def test_the_real_registry_has_none(self):
+        assert registry.registry_problems(registry._SPECS) == []
+        assert len(registry._SPECS) == len(registry.SOURCES)
+
+    def test_a_kind_nothing_rebuilds(self):
+        assert registry.registry_problems([self._spec("alpha", kind="V1")]) == [
+            "alpha: kind 'V1' is not one of v1, das"]
+
+    @pytest.mark.parametrize("key", ["source2", "bc_coroners", "bc-coroners", "sourcé"])
+    def test_a_key_the_file_name_reader_would_not_match(self, key):
+        problems = registry.registry_problems([self._spec(key)])
+        assert problems == [f"{key}: a key is letters only (it is the token in the file name)"]
+
+    def test_every_real_key_is_read_by_the_bootstrap_pattern(self):
+        from data_scraping.orchestrator import _BOOTSTRAP_NAME
+        for key in registry.SOURCES:
+            assert _BOOTSTRAP_NAME.fullmatch(f"20260101_20260101_{key}.csv").group(3) == key
+
+    def test_a_key_inside_another_key(self):
+        problems = registry.registry_problems([self._spec("onOttawa"), self._spec("onOttawaPolice")])
+        assert problems == ["onOttawa: is part of the key onOttawaPolice, so their files would be mixed up"]
+
+    def test_a_key_registered_twice(self):
+        assert registry.registry_problems([self._spec("alpha"), self._spec("alpha")]) == [
+            "alpha: registered 2 times"]
+
+
+def test_every_restricted_source_is_a_registered_source_by_exactly_its_name():
+    """The Data Updates page hides a restricted source from a site admin outside its agreement by
+    matching SourceSpec.data_source_name to the DataSources row's name (keys_outside_agreements).
+    The row's name comes from the manifest, so the two strings must be the same one: a rename on
+    either side would make the match fail and the page, run log, Compare, Download, the nightly
+    report and Notifications would all show the source again, with nothing else failing."""
+    manifests = os.path.join(REPO, "app_config", "visuals")
+    restricted = set()
+    for path in sorted(glob.glob(os.path.join(manifests, "*.json"))):
+        with open(path, encoding="utf-8") as handle:
+            data_source = json.load(handle).get("data_source") or {}
+        if data_source.get("restricted") is True:
+            restricted.add(data_source["name"])
+    assert restricted, "no manifest declares a restricted source: the loop found nothing"
+    by_name = {spec.data_source_name: spec.key for spec in registry.SOURCES.values()}
+    assert restricted <= set(by_name), f"restricted source(s) with no registry entry of that name: {restricted - set(by_name)}"
+    assert by_name[registry.get_source("drugChecking").data_source_name] == "drugChecking"
+    assert registry.get_source("drugChecking").data_source_name in restricted
 
 
 def test_scrape_paths_are_strings_not_imports():
@@ -101,3 +158,60 @@ def test_context_fetch_active_passes_active_key_and_dest(tmp_path):
     unwired = context.ScrapeContext(str(tmp_path), active, None)
     with pytest.raises(RuntimeError, match="no fetcher"):
         unwired.fetch_active("/tmp/dest.xlsx")
+
+
+class TestTargetSourcesWithoutFiles:
+    """The same question as TestTargetSourcesCoverage, answered from the cleaners' code so it runs
+    where there is no output/ folder (CI): every source key a target's cleaner names, in itself or
+    in any function it reaches, is declared for that target, and every declared one is named. A
+    publish materializes only the declared files, so an undeclared read ends every publish of that
+    target as publish_failed."""
+
+    @staticmethod
+    def _named_by(cleaner):
+        import ast
+        import inspect
+        import sys
+        import textwrap
+        from data_viz import municipal_cleaners
+
+        modules = {gv.__name__: gv, municipal_cleaners.__name__: municipal_cleaners}
+        keys = set(registry.SOURCES)
+
+        def ours(value):
+            return inspect.isfunction(value) and value.__module__ in modules
+
+        # pull_data is the shared reader: it names two sources itself (their own workbook layouts),
+        # whoever calls it. What a cleaner reads is what it ASKS pull_data for.
+        seen, found, todo = {gv.pull_data}, set(), [cleaner]
+        while todo:
+            function = todo.pop()
+            if function in seen:
+                continue
+            seen.add(function)
+            module = sys.modules[function.__module__]
+            for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(function)))):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in keys:
+                    found.add(node.value)
+                    continue
+                name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else None
+                if name is None:
+                    continue
+                value = getattr(module, name, None)
+                if value is None:                  # a function imported inside the cleaner, from the other module
+                    value = next((getattr(m, name) for m in modules.values() if hasattr(m, name)), None)
+                if ours(value):
+                    todo.append(value)
+                elif isinstance(value, (tuple, list, frozenset, set)):
+                    found.update(item for item in value if isinstance(item, str) and item in keys)
+                elif isinstance(value, str) and value in keys:
+                    found.add(value)
+        return found
+
+    @pytest.mark.parametrize("target", sorted(gv.TARGET_SOURCES))
+    def test_a_cleaner_names_exactly_its_declared_sources(self, target):
+        assert self._named_by(gv.V1_DIRECT[target]) == set(gv.TARGET_SOURCES[target])
+
+    def test_the_reading_finds_a_source_reached_through_another_cleaner(self):
+        # British Columbia's cleaner names no national source itself: it calls the national cleaner.
+        assert "nationalHealthInfobase" in self._named_by(gv.V1_DIRECT["british-columbia"])

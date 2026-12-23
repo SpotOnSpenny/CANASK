@@ -15,6 +15,9 @@ class RevisionConfig:
     recent_periods: int   # the newest N distinct periods are "unsettled"; older ones are compared
 
 
+COLUMN_KINDS = ("text", "number", "date", "any")
+
+
 @dataclass(frozen=True)
 class SheetContract:
     required: dict                       # column -> kind: "text" | "number" | "date" | "any"
@@ -26,6 +29,18 @@ class SheetContract:
     # Columns the file is known to carry that nothing reads. They are not required and, unlike a
     # column nobody has seen before, raise no "new column" notice on every run.
     ignored: frozenset = frozenset()
+
+    def __post_init__(self):
+        # Checked when the contract is written, not when a file arrives: a mistake here would
+        # otherwise raise in the middle of a run and be counted as the scraper failing.
+        unknown = {column: kind for column, kind in self.required.items() if kind not in COLUMN_KINDS}
+        if unknown:
+            raise ValueError(f"unknown column kind(s) {unknown}: expected one of {', '.join(COLUMN_KINDS)}")
+        if self.revision is not None:
+            columns = (self.revision.period_column, self.revision.value_column, *self.revision.key_columns)
+            missing = [column for column in columns if column not in self.required]
+            if missing:
+                raise ValueError(f"revision column(s) not among the required columns: {', '.join(missing)}")
 
 
 @dataclass(frozen=True)
@@ -44,6 +59,15 @@ class FileContract:
     # path -> {table name: {(row label, column): value}}: a cell-by-cell reading of a `custom` file,
     # for the Compare view (data_scraping/compare.py). Column-keyed sheets need none.
     cells: Callable | None = None
+
+    def __post_init__(self):
+        # A file is checked EITHER by `custom` or column by column through `sheets`: tier 1 returns
+        # after `custom`, so sheets (or a normalize) beside it would never be read, and a contract
+        # with neither would pass any readable file.
+        if (self.custom is None) == (not self.sheets):
+            raise ValueError("a FileContract needs exactly one of `custom` and a non-empty `sheets`")
+        if self.normalize is not None and self.custom is not None:
+            raise ValueError("`normalize` only applies to a contract checked through `sheets`")
 
 
 def read_frames(path, contract):

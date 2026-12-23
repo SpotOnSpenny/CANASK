@@ -91,6 +91,25 @@ class TestTheDataApi:
         body = client.get("/api/v1/municipal/ottawa/data").get_json()
         assert body["ready"] is False and len(body["waiting"]) == 3 and "series" not in body
 
+    def test_a_report_withheld_under_an_agreement_answers_with_nothing_of_it(self, client, login_as, db_session,
+                                                                            tmp_path):
+        # A source of the report is under a data sharing agreement this site admin is outside of:
+        # the whole report is withheld, and the answer holds no figure, no source name and no reason.
+        from data_viz import generate_visuals as gv
+        from data_viz.database.models import DataSources, db
+        from tests.factories import grant_data_source
+        report_row()
+        with gv.use_output_dir(write_ottawa_files(tmp_path)):
+            gv.export_data_to_db(only=["ottawa"], strict=True)
+        oph = DataSources.query.filter_by(name=municipal.OPH_SOURCE).one()
+        oph.restricted = True
+        grant_data_source(make_group(), oph)
+        db.session.flush()
+        login_as(make_user(site_admin=True))
+        response = client.get("/api/v1/municipal/ottawa/data")
+        assert response.status_code == 200
+        assert response.get_json() == {"city": "ottawa", "name": "Ottawa", "ready": False, "waiting": []}
+
     def test_the_built_report_is_served(self, client, db_session, tmp_path):
         from data_viz import generate_visuals as gv
         report_row()

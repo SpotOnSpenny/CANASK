@@ -56,6 +56,26 @@ class TestAccess:
         assert 'name="field"' not in html
         assert "Traceback: secret" not in client.get(f"{PAGE}/runs", headers=HX).get_data(as_text=True)
 
+    def test_an_owner_sees_every_source_filed_under_the_name_they_hold(self, client, login_as):
+        """Two Ottawa files are filed under "Ottawa Public Health". The owner of that name sees both,
+        in the table and row by row (the watcher re-fetches each row by its key)."""
+        keys = ["onOttawaPublicHealth", "onOttawaOpenData"]
+        name = registry.get_source(keys[0]).data_source_name
+        assert all(registry.get_source(key).data_source_name == name for key in keys)
+        source = make_data_source(name=name)
+        make_visual(province="ottawa", data_source=source)
+        group = make_group()
+        grant_data_source(group, source)
+        user = make_user()
+        add_membership(user, group, role="Data Owner")
+        login_as(user)
+        html = client.get(PAGE, headers=HX).get_data(as_text=True)
+        for key in keys:
+            assert registry.get_source(key).label in html
+            assert client.get(f"{PAGE}/sources/{key}/row", headers=HX).status_code == 200
+        assert registry.get_source("onOttawaPolice").label not in html          # filed under another name
+        assert client.get(f"{PAGE}/sources/onOttawaPolice/row", headers=HX).status_code == 403
+
     def test_data_owner_cannot_toggle(self, client, login_as, owner):
         login_as(owner)
         r = client.post(f"{PAGE}/sources/bcDrugSense/settings", data={"field": "auto_publish", "value": "1"}, headers=HX)
@@ -463,6 +483,25 @@ class TestUpload:
         assert r.status_code == 200 and "Upload failed" in r.get_data(as_text=True)
         assert rollbacks == [True]
 
+    def test_an_upload_that_cannot_be_queued_is_closed_and_said(self, client, login_as, local_store, monkeypatch):
+        """The broker is down. The run is already saved as waiting for a worker that will never hear
+        of it; it must not sit there for good, and the page must not say the checks are running."""
+        from data_viz.database import db as real_db
+        for conn in real_db.engines.values():
+            conn.begin_nested()          # the route rolls back: keep the fixture user (see fake_env)
+        admin = make_user(site_admin=True)
+        real_db.session.commit()
+
+        def broker_down(run_id, key):
+            raise ConnectionError("redis is down")
+        monkeypatch.setattr("data_viz.data_updates.enqueue_upload_processing", broker_down)
+        login_as(admin)
+        r = self._post(client)
+        assert r.headers["HX-Retarget"] == "#data-updates-modal-content"
+        assert "could not be started" in r.get_data(as_text=True)
+        run = ScrapeRun.query.filter_by(source_key="drugChecking").one()
+        assert run.status == "failed" and "could not be queued" in run.error
+
     def test_owner_cannot_upload(self, client, login_as, owner, queued, local_store):
         login_as(owner)
         assert self._post(client, key="bcDrugSense", name="a.csv").status_code == 403
@@ -510,9 +549,17 @@ class TestHistoryUpload:
         r = self._post(client, until="2026-08-31")
         assert r.headers["HX-Retarget"] == "#data-updates-modal-content"
         html = r.get_data(as_text=True)
-        assert "older than the live version" in html and "Jul 31, 2026" in html
+        assert "not from a month before the live version" in html and "Jul 31, 2026" in html
         assert 'value="history" checked' in html                 # the form keeps the mode that was chosen
         assert ScrapeRun.query.filter_by(status="validating").count() == 0 and queued == []
+
+    def test_a_file_from_the_live_versions_own_month_is_not_older_data(self, client, login_as, queued, local_store):
+        """The ingest replaces by month, so a mid-July file would rewrite the live July."""
+        self._live()
+        login_as(make_user(site_admin=True))
+        r = self._post(client, until="2026-07-15")
+        assert r.headers["HX-Retarget"] == "#data-updates-modal-content" and queued == []
+        assert "HX-Retarget" not in self._post(client, until="2026-06-30").headers
 
     def test_with_no_live_version_there_is_no_history_to_add_to(self, client, login_as, queued, local_store):
         login_as(make_user(site_admin=True))
@@ -653,6 +700,65 @@ class TestDecisions:
         held = _run(status="held", error=None)
         html = client.get(f"{PAGE}/runs/{held.id}/confirm/publish", headers=HX).get_data(as_text=True)
         assert "British Columbia" in html and "british-columbia" not in html
+
+    def test_an_older_version_than_the_live_one_is_not_published(self, client, login_as, queued):
+        """Two versions were waiting; the newer one was published. The older one's Publish button is
+        still there: the page says why it cannot be used and nothing is queued."""
+        login_as(make_user(site_admin=True))
+        older = _run(status="held", error=None)
+        older.data_until = dt.date(2026, 5, 31)
+        live = _run(status="published", error=None)
+        live.is_active, live.data_until = True, dt.date(2026, 6, 30)
+        db.session.flush()
+        modal = " ".join(client.get(f"{PAGE}/runs/{older.id}/confirm/publish", headers=HX).get_data(as_text=True).split())
+        assert "This version cannot be published." in modal and "is older than the live version" in modal
+        assert "Rebuilds the charts on" not in modal and 'type="submit"' not in modal
+        r = client.post(f"{PAGE}/runs/{older.id}/publish", headers=HX)
+        assert r.status_code == 200 and "Not published" in r.get_data(as_text=True)
+        assert queued == [] and older.status == "held"
+        # Discard is still offered, and a roll back's own confirmation is unaffected.
+        assert 'type="submit"' in client.get(f"{PAGE}/runs/{older.id}/confirm/discard", headers=HX).get_data(as_text=True)
+
+    def test_the_das_confirmations_say_what_each_action_does_to_the_tables(self, client, login_as):
+        login_as(make_user(site_admin=True))
+        old = _run(key="nationalDAS", status="published", error=None)
+        old.data_until = dt.date(2026, 6, 30)
+        live = _run(key="nationalDAS", status="published", error=None)
+        live.is_active, live.data_until = True, dt.date(2026, 7, 31)
+        held = _run(key="nationalDAS", status="held", error=None)
+        held.data_until = dt.date(2026, 8, 31)
+        db.session.flush()
+        publish = client.get(f"{PAGE}/runs/{held.id}/confirm/publish", headers=HX).get_data(as_text=True)
+        assert "added to the data already loaded" in publish and "full replay" not in publish
+        rollback = client.get(f"{PAGE}/runs/{old.id}/confirm/rollback", headers=HX).get_data(as_text=True)
+        assert "emptied and loaded again from the archive" in rollback
+
+    @pytest.mark.parametrize("who", ["owner", "viewer"])
+    def test_only_a_site_admin_can_act(self, client, login_as, owner, queued, local_store, who):
+        """Every action route, for a Data Owner of the source (who may read its log) and for a
+        signed-in user with no role: refused, nothing queued, nothing changed."""
+        held = _run(status="held", error=None)
+        old = _run(status="published", error=None)
+        _run(status="published", error=None).is_active = True
+        db.session.flush()
+        login_as(owner if who == "owner" else make_user())
+        src, runs = f"{PAGE}/sources/bcDrugSense", f"{PAGE}/runs"
+        upload = {"file": (io.BytesIO(b"PK\x03\x04data"), "x.xlsx"), "data_until": "2026-08-31"}
+        requests = [
+            ("post", f"{src}/run", {}),
+            ("get", f"{src}/upload", {}),
+            ("post", f"{src}/upload", {"data": upload, "content_type": "multipart/form-data"}),
+            ("get", f"{runs}/{held.id}/confirm/publish", {}),
+            ("get", f"{runs}/{held.id}/confirm/discard", {}),
+            ("get", f"{runs}/{old.id}/confirm/rollback", {}),
+            ("post", f"{runs}/{held.id}/publish", {}),
+            ("post", f"{runs}/{held.id}/discard", {}),
+            ("post", f"{runs}/{old.id}/rollback", {}),
+        ]
+        for method, path, extra in requests:
+            assert getattr(client, method)(path, headers=HX, **extra).status_code == 403, path
+        assert queued == [] and held.status == "held"
+        assert ScrapeRun.query.filter_by(status="validating").count() == 0
 
     def test_a_decision_made_on_the_compare_page_goes_back_to_that_sources_log(self, client, login_as, queued):
         login_as(make_user(site_admin=True))
@@ -832,6 +938,34 @@ class TestCompare:
         assert "The version published before it" in html and "compare/site" not in html
         assert "Publish this version" not in html
 
+    def test_after_a_roll_back_the_version_before_is_the_one_that_was_live(self, client, login_as, versions):
+        """A, then B (withdrawn by a roll back to A), then C. C replaced A: comparing C with B would
+        describe changes the site never showed."""
+        from data_viz.data_updates import _compare_base
+        t = dt.datetime(2026, 10, 1)
+        a = versions.live
+        a.finished_at, a.is_active = t, False
+        b = versions.held
+        b.status, b.finished_at = "published", t + dt.timedelta(days=1)
+        db.session.add(ScrapeRun(source_key=versions.spec.key, trigger="rollback", status="published",
+                                 rollback_of_run_id=a.id, finished_at=t + dt.timedelta(days=2)))
+        db.session.flush()
+        c = versions.run_with("c.csv", [{"Region": "Alberta", "Year": "2022", "Value": 11}], status="published",
+                              is_active=True, finished_at=t + dt.timedelta(days=3))
+        assert _compare_base(c) == (a, False)
+        assert _compare_base(b) == (a, False) and _compare_base(a) == (None, False)
+
+    def test_an_archive_that_cannot_be_reached_is_not_called_an_unreadable_file(self, client, login_as, versions, local_store, monkeypatch):
+        login_as(make_user(site_admin=True))
+
+        def down(key, dest):
+            raise ConnectionError("s3 unreachable")
+        monkeypatch.setattr(local_store, "get_to", down)
+        html = client.get(f"{PAGE}/runs/{versions.held.id}/compare", headers=HX).get_data(as_text=True)
+        assert "could not be fetched from the archive" in html and "could not be read side by side" not in html
+        r = client.get(f"{PAGE}/runs/{versions.held.id}/compare/changes.csv")
+        assert r.status_code == 302                      # a message and the page, not a 500 or an empty file
+
     def test_a_run_without_a_file_or_a_broken_file_is_explained_not_a_500(self, client, login_as, versions, local_store, tmp_path):
         login_as(make_user(site_admin=True))
         failed = ScrapeRun(source_key=versions.spec.key, trigger="manual", status="failed")
@@ -958,6 +1092,13 @@ class TestDownload:
         assert r.headers["Content-Disposition"] == f"attachment; filename={name}"
         row = UserActivity.query.filter_by(user_id=admin.id, activity_type="scrape_file_downloaded").one()
         assert row.activity_target_id == versions.held.id and name in row.details
+
+    def test_a_run_of_a_source_no_longer_registered_is_a_404(self, client, login_as, versions, monkeypatch):
+        """The restricted-source rule is matched through the registry: a key the registry does not
+        know cannot be checked, so its file is not handed out."""
+        login_as(make_user(site_admin=True))
+        monkeypatch.delitem(registry.SOURCES, versions.spec.key)
+        assert client.get(f"{PAGE}/runs/{versions.live.id}/download").status_code == 404
 
     def test_a_run_with_no_file_is_a_404(self, client, login_as, versions):
         login_as(make_user(site_admin=True))

@@ -113,6 +113,12 @@ class TestTheCleaner:
         assert DataSources.query.filter_by(name=municipal.PARAMEDIC_SOURCE).first() is None
         assert set(row.visual_options["files"]) == {"onOttawaPublicHealth"}
 
+    def test_without_the_report_row_the_build_fails_and_says_what_to_run(self, db_session, tmp_path):
+        # A publish must not finish as "Published" with nothing written.
+        with pytest.raises(LookupError, match="flask define-visuals"):
+            build(write_ottawa_files(tmp_path))
+        assert DataPoints.query.count() == 0
+
     def test_no_file_at_all_fails_a_strict_build(self, db_session, tmp_path):
         report_row()
         with pytest.raises(FileNotFoundError, match="onOttawaPublicHealth"):
@@ -247,8 +253,29 @@ class TestThePayload:
         db.session.flush()
         outsider, member = make_user(site_admin=True), make_user()
         add_membership(member, holders)
-        assert municipal.build_report(CITY, outsider)["ready"] is False
+        # The whole report is withheld, and nothing in the answer says which source or why.
+        assert municipal.build_report(CITY, outsider) == {"city": "ottawa", "name": "Ottawa", "ready": False,
+                                                          "waiting": []}
         assert municipal.build_report(CITY, member)["ready"] is True
+
+    def test_a_part_with_no_facts_is_named_in_the_log_not_on_the_page(self, built, caplog):
+        # Every file is published, yet a metric the page draws has no facts (the cleaner stopped
+        # writing it): the page can only say "not ready", so the log says which part.
+        DataPoints.query.filter_by(data_metric="needles_recovered").delete()
+        db.session.flush()
+        with caplog.at_level("WARNING", logger="data_viz.municipal"):
+            report = municipal.build_report(CITY, make_user())
+        assert report == {"city": "ottawa", "name": "Ottawa", "ready": False, "waiting": []}
+        assert "no facts for series needles_monthly, layer needles" in caplog.text
+
+    def test_a_withheld_report_is_not_logged_as_a_fault(self, built, caplog):
+        oph = DataSources.query.filter_by(name=municipal.OPH_SOURCE).one()
+        oph.restricted = True
+        grant_data_source(make_group(), oph)
+        db.session.flush()
+        with caplog.at_level("WARNING", logger="data_viz.municipal"):
+            assert municipal.build_report(CITY, make_user(site_admin=True))["ready"] is False
+        assert caplog.text == ""
 
 
 class TestTheSeizedDrugPart:

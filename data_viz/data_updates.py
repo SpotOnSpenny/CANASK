@@ -1,6 +1,8 @@
 # Data Updates: the scrape pipeline's run log + controls. Site admins see every registered source with
 # controls and tracebacks; Data Owners see a read-only log of the sources their groups own; everyone
-# else is bounced. Routes enqueue Celery work -- the web process never scrapes or cleans.
+# else is bounced. Routes enqueue Celery work for anything that scrapes or writes. The one exception is
+# Compare's "On the site" half, which dry-runs the cleaners in the web request and writes nothing.
+# DATA_UPDATES.md (repository root) describes the run states and what each action does to them.
 
 # Standard Library Imports
 import csv
@@ -72,9 +74,12 @@ def visible_source_keys(user):
         # agreement: its run log carries row counts, check messages and tracebacks about the data.
         hidden = registry.keys_outside_agreements(user)
         return [key for key in registry.SOURCES if key not in hidden]
-    names = {spec.data_source_name: key for key, spec in registry.SOURCES.items()}
+    # Several registry sources can write to one DataSources row (the two Open Ottawa / OPH sources
+    # are both "Ottawa Public Health"): an owner of that row sees every one of them.
+    names = {spec.data_source_name for spec in registry.SOURCES.values()}
     rows = DataSources.query.filter(DataSources.name.in_(names)).all()
-    return [names[row.name] for row in rows if can_manage_source(user, row.id)]
+    manageable = {row.name for row in rows if can_manage_source(user, row.id)}
+    return [key for key, spec in registry.SOURCES.items() if spec.data_source_name in manageable]
 
 
 def data_updates_visible(user):
@@ -150,7 +155,6 @@ def _source_row(spec):
 # handful of blocking gunicorn workers: three open pages would use up every one of them.)
 WATCH_SECONDS = 4
 WATCH_IDLE_SECONDS = 60
-_IN_FLIGHT = (ScrapeRun.STATUS_VALIDATING, ScrapeRun.STATUS_RUNNING)
 
 
 def _watch(keys):
@@ -162,7 +166,7 @@ def _watch(keys):
     rows = (db.session.query(
         ScrapeRun.source_key, func.max(ScrapeRun.id), func.max(ScrapeRun.started_at), func.max(ScrapeRun.finished_at),
         func.count().filter(ScrapeRun.status == ScrapeRun.STATUS_HELD),
-        func.count().filter(ScrapeRun.status.in_(_IN_FLIGHT)),
+        func.count().filter(ScrapeRun.status.in_(ScrapeRun.IN_FLIGHT)),
         func.max(ScrapeRun.id).filter(ScrapeRun.is_active))
         .filter(ScrapeRun.source_key.in_(keys)).group_by(ScrapeRun.source_key).all())
     state = {row[0]: hashlib.sha1(repr(tuple(row[1:])).encode()).hexdigest()[:10] for row in rows}
@@ -208,9 +212,7 @@ def _run_log_context(keys):
             "rollback_ids": _rollback_ids(keys, current_user.site_admin), "live_keys": _live_keys(keys)}
 
 
-_STATUSES = [ScrapeRun.STATUS_VALIDATING, ScrapeRun.STATUS_RUNNING, ScrapeRun.STATUS_NO_NEW_DATA,
-             ScrapeRun.STATUS_REJECTED, ScrapeRun.STATUS_FAILED, ScrapeRun.STATUS_HELD,
-             ScrapeRun.STATUS_PUBLISHED, ScrapeRun.STATUS_DISCARDED, ScrapeRun.STATUS_PUBLISH_FAILED]
+_STATUSES = list(ScrapeRun.STATUSES)
 
 
 @data_updates_blueprint.route("/v1/admin/data-updates", methods=["GET"])
@@ -385,7 +387,17 @@ def upload(key):
         db.session.rollback()
         logger.exception("upload of %s for %s failed while archiving to incoming/", file.filename, key)
         return _modal_error_response(spec, "Upload failed -- please try again.", "history" if history else "current")
-    enqueue_upload_processing(run.id, key)
+    try:
+        enqueue_upload_processing(run.id, key)
+    except Exception:
+        # The run is already committed as "validating" and nothing else would ever move it on (it
+        # can be neither published nor discarded, and the page would keep asking after it every few
+        # seconds): close it, and say so in the form that is still open.
+        db.session.rollback()
+        logger.exception("upload run %s for %s could not be queued for validation", run.id, key)
+        orchestrator.fail_upload(run.id, "could not be queued for validation (the task queue did not answer): upload the file again")
+        return _modal_error_response(spec, "The file was saved, but the checks could not be started. Please upload it again.",
+                                     "history" if history else "current")
     flash(f"{spec.label}: {'older data' if history else 'upload'} received -- validating.", "success")
     # Nothing to swap: the run reaches the page the way every other change does, by the log and the
     # source's row re-fetching themselves. (Inserting the row from here raced the watcher, which
@@ -403,8 +415,10 @@ def _history_problem(spec, data_until):
     live = orchestrator.active_run(spec.key)
     if live is None:
         return "There is no live version yet, so there is nothing to add older data to. Upload this file as the newest data."
-    if live.data_until is not None and data_until >= live.data_until:
-        return (f"This file is not older than the live version (data until {live.data_until.strftime('%b %-d, %Y')}). "
+    # By month (see orchestrator._decide_history): a file from the live version's own month would
+    # replace that month's live rows.
+    if live.data_until is not None and data_until.replace(day=1) >= live.data_until.replace(day=1):
+        return (f"This file is not from a month before the live version's (data until {live.data_until.strftime('%b %-d, %Y')}). "
                 "Upload it as the newest data.")
     return None
 
@@ -452,13 +466,21 @@ def confirm(run_id, action):
     copy = _HISTORY_PUBLISH_COPY if history and action == "publish" else _CONFIRM_COPY[action]
     if history:
         targets = ["DAS Explorer (this file's month is added; newer months are left as they are)"]
+    elif spec.kind == "das" and action == "rollback":
+        targets = ["DAS Explorer (emptied and loaded again from the archive, as it stood when this version was live)"]
     elif spec.kind == "das":
-        targets = ["DAS Explorer (full replay up to this workbook)"]
+        targets = ["DAS Explorer (this workbook is added to the data already loaded)"]
     else:
         targets = [compare_mod.page_for_scope(target)[0] for target in registry.rebuild_targets(spec)]
+    # Asked against the version that is live now, not the one this run was checked against.
+    problem = _capital(orchestrator.publish_problem(run)) if action == "publish" else None
     return render_template("v1/partials/data_updates_confirm_modal.jinja", run=run, spec=spec, action=action,
-                           copy=copy, targets=targets,
+                           copy=copy, targets=targets, problem=problem,
                            from_compare=request.args.get("from") == "compare")
+
+
+def _capital(text):
+    return text[:1].upper() + text[1:] if text else text
 
 
 @data_updates_blueprint.route("/v1/admin/data-updates/runs/<int:run_id>/publish", methods=["POST"])
@@ -471,6 +493,11 @@ def publish(run_id):
     _require_site_admin(run.source_key)
     if run.status != ScrapeRun.STATUS_HELD:
         abort(409)
+    problem = orchestrator.publish_problem(run)
+    if problem:
+        # The worker would refuse it too (publish_run); answering here keeps the reason on the page.
+        flash(f"Not published: {problem}", "danger")
+        return _back_to_log(run) or make_response("", 200)
     enqueue_publish(run.id, current_user.id, run.source_key)
     flash("Publishing. The run log shows it as published when the rebuild finishes.", "success")
     return _back_to_log(run) or make_response("", 200)
@@ -524,28 +551,48 @@ def _back_to_log(run):
 def _compare_base(run):
     """(the version `run` is compared with, whether that is the live one). A version that is not
     live yet (held, discarded, rejected) is compared with what the site is built from now. The live
-    version itself, and earlier published ones, are compared with the version published before
-    (never a history upload: it was published, but it was never the live version)."""
+    version itself, and earlier published ones, are compared with the version they replaced: the
+    one that was live when they went live (orchestrator.live_before), which is not always the
+    published run with the next lower number. After a roll back, the next version replaces the one
+    rolled back to, not the one that was withdrawn; and a version held for a while goes live after
+    runs numbered above it. (Never a history upload: it was published, but it was never the live
+    version.)"""
     active = orchestrator.active_run(run.source_key)
     if active is not None and active.id != run.id and run.status != ScrapeRun.STATUS_PUBLISHED:
         return active, True
+    if run.status == ScrapeRun.STATUS_PUBLISHED and run.trigger in ScrapeRun.LIVE_TRIGGERS:
+        return orchestrator.live_before(run), False
     previous = (ScrapeRun.query
                 .filter(ScrapeRun.source_key == run.source_key, ScrapeRun.status == ScrapeRun.STATUS_PUBLISHED,
-                        ScrapeRun.trigger.notin_((ScrapeRun.TRIGGER_ROLLBACK, ScrapeRun.TRIGGER_HISTORY)),
+                        ScrapeRun.trigger.in_(ScrapeRun.LIVE_TRIGGERS),
                         ScrapeRun.s3_key.isnot(None), ScrapeRun.id < run.id)
                 .order_by(ScrapeRun.id.desc()).first())
     return previous, False
 
 
+class _ArchiveError(Exception):
+    """A file could not be fetched from the archive (as opposed to: fetched, but not readable)."""
+
+
+def _fetch(key, path):
+    try:
+        get_storage().get_to(key, path)
+    except Exception as exc:
+        raise _ArchiveError(key) from exc
+
+
+_ARCHIVE_PROBLEM = ("The file could not be fetched from the archive just now, so this says nothing about the "
+                    "file itself. Please try again.")
+
+
 def _file_changes(spec, run, base):
     """compare.file_changes for two archived runs, or raises. Both files are fetched into a
     temporary directory that is gone when this returns."""
-    store = get_storage()
     with tempfile.TemporaryDirectory(prefix="compare-") as work_dir:
         old_path = os.path.join(work_dir, "live." + spec.contract.ext)
         new_path = os.path.join(work_dir, "candidate." + spec.contract.ext)
-        store.get_to(base.s3_key, old_path)
-        store.get_to(run.s3_key, new_path)
+        _fetch(base.s3_key, old_path)
+        _fetch(run.s3_key, new_path)
         return compare_mod.file_changes(spec, old_path, new_path)
 
 
@@ -553,7 +600,7 @@ def _file_summary(spec, run):
     """compare.file_summary for one archived run, or raises."""
     with tempfile.TemporaryDirectory(prefix="review-") as work_dir:
         path = os.path.join(work_dir, "candidate." + spec.contract.ext)
-        get_storage().get_to(run.s3_key, path)
+        _fetch(run.s3_key, path)
         return compare_mod.file_summary(spec, path)
 
 
@@ -604,10 +651,13 @@ def compare(run_id):
         else:
             try:
                 summary = _file_summary(spec, run)
-            except Exception:
+            except _ArchiveError:
+                logger.exception("could not fetch run %s from the archive to summarise it", run.id)
+                problem = _ARCHIVE_PROBLEM
+            except Exception as exc:
                 logger.exception("could not read run %s to summarise it", run.id)
                 problem = ("This file could not be read. It may not have the layout the pipeline expects: "
-                           "its checks, in the run log, say what is wrong.")
+                           f"its checks, in the run log, say what is wrong. ({type(exc).__name__}: {exc})")
     elif not registry.onboarded(spec):
         problem = "This source is not onboarded, so the pipeline does not know how to read its file."
     elif run.s3_key == base.s3_key or (run.content_hash and run.content_hash == base.content_hash):
@@ -618,10 +668,14 @@ def compare(run_id):
             if changes is None:
                 problem = ("This workbook is read row by row, not as a table of values, so there is no "
                            "cell-by-cell comparison. Download both files to compare them by hand.")
-        except Exception:
+        except _ArchiveError:
+            # Not a verdict on the file: a good version must not be discarded over an archive outage.
+            logger.exception("could not fetch run %s or run %s from the archive to compare them", run.id, base.id)
+            problem = _ARCHIVE_PROBLEM
+        except Exception as exc:
             logger.exception("could not compare run %s with run %s", run.id, base.id)
             problem = ("The two files could not be read side by side. This version may not have the layout "
-                       "the pipeline expects: its checks, in the run log, say what is wrong.")
+                       f"the pipeline expects: its checks, in the run log, say what is wrong. ({type(exc).__name__}: {exc})")
     totals = None
     if changes is not None:
         tables = changes["tables"]
@@ -695,6 +749,10 @@ def compare_csv(run_id):
         return "", 404
     try:
         changes = _file_changes(spec, run, base)
+    except _ArchiveError:
+        logger.exception("could not fetch run %s or run %s from the archive for the CSV", run.id, base.id)
+        flash(_ARCHIVE_PROBLEM, "danger")
+        return redirect(url_for("data_updates.compare", run_id=run.id))
     except Exception:
         logger.exception("could not compare run %s with run %s for the CSV", run.id, base.id)
         changes = None
@@ -722,7 +780,9 @@ def download(run_id):
     if run is None:
         return "", 404
     _require_site_admin(run.source_key)
-    if not run.s3_key:
+    # A run of a source that is no longer registered is not served: the restricted-source test
+    # above goes by the registry, and a source it does not know cannot be told to be restricted.
+    if not run.s3_key or _spec_or_404(run.source_key) is None:
         return "", 404
     try:
         with tempfile.TemporaryDirectory(prefix="download-") as work_dir:

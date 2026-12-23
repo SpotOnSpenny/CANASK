@@ -7074,9 +7074,11 @@ var initMunicipal = (function () {
     var pts = m.data.pts, i = pts.length - 1, v = pts[i][1], g = m.data.grain, b = baseline(m, mode)[i], noun = WINDOW[g].noun;
     if (!b) return { tone: "none", tag: "No comparison yet", text: mode === "season" ? "This needs the same time of year in two other years." : "There is not enough history yet." };
     if (mode === "recent") {
-      var diff = b.mid ? (v - b.mid) / b.mid : 0, pct = Math.round(Math.abs(diff) * 100), tone = pct < 10 ? "within" : diff > 0 ? "above" : "below";
-      return { tone: tone, tag: tone === "within" ? "Close to the recent average" : pct + "% " + tone + " the recent average",
-        text: "Previous " + b.n + " " + noun + " averaged " + tidy(b.mid) + "." };
+      var said = "Previous " + b.n + " " + noun + " averaged " + tidy(b.mid) + ".";
+      // An average of zero has no percentage to give: anything above it is simply above.
+      if (!b.mid) return v > 0 ? { tone: "above", tag: "Above the recent average", text: said } : { tone: "within", tag: "Close to the recent average", text: said };
+      var diff = (v - b.mid) / b.mid, pct = Math.round(Math.abs(diff) * 100), tone = pct < 10 ? "within" : diff > 0 ? "above" : "below";
+      return { tone: tone, tag: tone === "within" ? "Close to the recent average" : pct + "% " + tone + " the recent average", text: said };
     }
     var t2 = v > b.hi ? "above" : v < b.lo ? "below" : "within";
     if (mode === "year") return { tone: t2, tag: { above: "Above the usual range", within: "Within the usual range", below: "Below the usual range" }[t2],
@@ -7924,10 +7926,11 @@ var initMunicipal = (function () {
      gives both) and, for a layer that is a monthly series, a period. ---- */
   var periodCache = {}, classCache = {};
   function monthName(mk) { return periodLabel(parsePeriod(mk).t, "month"); }
-  /* The months a layer added up here covers: those of the monthly measure it belongs to. */
+  /* The months a layer added up here covers: those of the monthly measure it belongs to, else the
+     list the layer came with (every month it covers, also one in which no neighbourhood had any). */
   function layerMonths(l) {
     var own = Object.keys(M).map(function (k) { return M[k]; }).filter(function (m) { return m.layer === l.key && m.data.grain === "month"; })[0];
-    return own ? own.data.pts.map(function (p) { return monthKey(p[0]); }) : Object.keys(monthsBy[l.key] || {}).sort();
+    return own ? own.data.pts.map(function (p) { return monthKey(p[0]); }) : l.months || Object.keys(monthsBy[l.key] || {}).sort();
   }
   /* The periods a timed layer can be read for. A layer the server adds up (one with a floor, so
      its small counts never reach the page) comes with them, each with its values; otherwise they
@@ -7941,9 +7944,13 @@ var initMunicipal = (function () {
       return { key: "last" + n, months: ms, label: n === 1 ? monthName(ms[0]) : monthName(ms[0]) + " to " + monthName(ms[ms.length - 1]), option: n === 1 ? "Latest month" : "Latest " + n + " months" };
     });
     months.forEach(function (mk) { (years[mk.slice(0, 4)] = years[mk.slice(0, 4)] || []).push(mk); });
+    // Only the newest year is still filling up; an earlier year with months missing is "in part"
+    // (the same words as the server's, municipal._periods).
+    var newest = months.length ? months[months.length - 1].slice(0, 4) : "";
     Object.keys(years).sort().reverse().forEach(function (y) {
       var ms = years[y], part = ms.length < 12;
-      list.push({ key: y, months: ms, label: part ? monthName(ms[0]) + " to " + monthName(ms[ms.length - 1]) : y, option: part ? y + " so far" : y });
+      list.push({ key: y, months: ms, label: part ? (ms.length === 1 ? monthName(ms[0]) : monthName(ms[0]) + " to " + monthName(ms[ms.length - 1])) : y,
+        option: part ? (y === newest ? y + " so far" : y + ", in part") : y });
     });
     return (periodCache[l.key] = list);
   }
@@ -7983,14 +7990,26 @@ var initMunicipal = (function () {
     // otherwise quintiles. Either way: five classes at most, breaks on whole numbers.
     var zeros = vals[0] === 0 && vals.filter(function (v) { return v === 0; }).length > vals.length * 0.1;
     var pool = zeros ? vals.filter(function (v) { return v > 0; }) : vals;
-    var breaks = zeros ? [1] : [];
+    // The class for zero ends at 1 for counts. Where a figure can lie between 0 and 1 (an average
+    // per month), it ends at the smallest figure above zero, so that only a true zero is "none".
+    var fine = zeros && pool.length > 0 && pool[0] < 1;
+    var breaks = zeros ? [fine ? pool[0] : 1] : [];
     if (pool.length) (zeros ? [0.25, 0.5, 0.75] : [0.2, 0.4, 0.6, 0.8]).forEach(function (q) {
       var b = Math.round(pool[Math.floor(q * (pool.length - 1))]);
       if (b > pool[0] && breaks.indexOf(b) < 0) breaks.push(b);
     });
     var n = breaks.length + 1;
     var colors = breaks.concat([0]).map(function (_, i) { return RAMP[n === 1 ? 2 : Math.round(i * 4 / (n - 1))]; });
-    return { breaks: breaks, colors: colors, of: function (v) { var i = 0; while (i < breaks.length && v >= breaks[i]) i++; return i; } };
+    // `none`: the lowest class holds the zeros and nothing else, so it can be called "none".
+    var none = breaks.length > 0 && vals[0] === 0 && !vals.some(function (v) { return v > 0 && v < breaks[0]; });
+    return { breaks: breaks, colors: colors, none: none, fine: fine, of: function (v) { var i = 0; while (i < breaks.length && v >= breaks[i]) i++; return i; } };
+  }
+  /* What a class of the scale is called. Counts are whole, so a class is "3 to 5"; on a scale
+     with figures between 0 and 1 (`fine`) a class runs up to its upper break: "1 to under 3". */
+  function classLabel(c, i, lo, hi) {
+    if (lo === null) return hi === null ? "all" : c.none ? "none" : "under " + fmt(hi);
+    if (c.fine) return i === 1 ? (hi === null ? "more than 0" : "under " + fmt(hi)) : hi === null ? fmt(lo) + "+" : fmt(lo) + " to under " + fmt(hi);
+    return hi === null ? fmt(lo) + "+" : hi - 1 === lo ? fmt(lo) : fmt(lo) + " to " + fmt(hi - 1);
   }
   // One scale for every single month, so the colours mean the same thing as the chart is scrubbed.
   function monthClassesOf(l) {
@@ -8037,7 +8056,7 @@ var initMunicipal = (function () {
       var cell = el("div"), lo = i === 0 ? null : c.breaks[i - 1], hi = i < c.breaks.length ? c.breaks[i] : null;
       if (lo === 1 && l.floor) lo = l.floor;   // nothing between 1 and the floor is ever shown
       cell.appendChild(el("i", { style: "background:" + col }));
-      cell.appendChild(document.createTextNode(lo === null ? (hi === null ? "all" : hi === 1 ? "none" : "under " + fmt(hi)) : hi === null ? fmt(lo) + "+" : hi - 1 === lo ? fmt(lo) : fmt(lo) + " to " + fmt(hi - 1)));
+      cell.appendChild(document.createTextNode(classLabel(c, i, lo, hi)));
       bar.appendChild(cell);
     });
     legend.appendChild(bar);

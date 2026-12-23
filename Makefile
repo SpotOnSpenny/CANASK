@@ -87,6 +87,16 @@ prod-build-visuals:
 	$(PROD) exec web flask define-visuals
 	$(PROD) exec web flask gen-visuals
 
+# Rebuild one target's data from the files in the web container's output/ (no define-visuals).
+# Usage: make prod-gen-visuals only=canada
+prod-gen-visuals:
+	$(PROD) exec web flask gen-visuals $(if $(only),--only $(only))
+
+# nginx's config is a single-file bind mount: after a pull that changes deploy/nginx/canask.conf the
+# container keeps the old file until it is restarted (a reload is not enough).
+prod-restart-nginx:
+	$(PROD) restart nginx
+
 # Ingest a newly-transferred DAS workbook into prod's das_* tables (mirrors dev's `ingest-das`).
 # Usage: make prod-ingest-das [file=20260908_20260731_nationalDAS.xlsx]
 prod-ingest-das:

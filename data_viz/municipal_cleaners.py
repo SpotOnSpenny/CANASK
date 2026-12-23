@@ -6,11 +6,18 @@
 # (data_viz/municipal.py) selects its facts by metric. So a cleaner here writes through     #
 # VisualWriter.measure(), naming the metric and geo type of every fact.                     #
 #                                                                                           #
-# The facts are ordinary star-schema rows: data_metric is the event, geo_type is "city"     #
-# (geo "Ottawa") or "ons_neighbourhood" (geo = the Ottawa Neighbourhood Study id, which is  #
-# what every table and the boundary file share; names drift between tables), and the period #
-# is a week ("2026-11-16", the Monday), a month, a quarter, or a window ("2021/2025") for   #
-# the neighbourhood tables the source publishes as one figure for several years.            #
+# The facts are ordinary star-schema rows: data_metric is the event, and geo_type is one of  #
+# - "city" (geo "Ottawa" or "Winnipeg");                                                    #
+# - the city's neighbourhood type: "ons_neighbourhood" for Ottawa (geo = the Ottawa         #
+#   Neighbourhood Study id, which is what every table and the boundary file share; names    #
+#   drift between tables) or "winnipeg_neighbourhood" (geo = hood_slug(name), because the   #
+#   source's own ids repeat);                                                               #
+# - "health_region" or "province", for a series shown beside the city's for context         #
+#   (Manitoba Health's figures for the Winnipeg health region and for Manitoba).            #
+# The period is a week ("2026-11-16", the Monday), a month, a quarter, or a window          #
+# ("2021/2025") for the neighbourhood tables the source publishes as one figure for several #
+# years. A fact may also carry an age group and a gender as its two dimensions (Winnipeg's  #
+# patients); such a fact is a split of a city figure and is never added into it.            #
 ###########################################################################################
 
 import calendar
@@ -133,6 +140,17 @@ def _by_window(rows):
     return windows
 
 
+def _report_writer(writer, target, report):
+    """The writer for a city's one report row. Without the row there is nowhere to write, and
+    returning quietly would let a publish finish as "Published" with nothing on the page: so this
+    raises, and the publish fails with the reason."""
+    v = writer.visual(target, report)
+    if v is None:
+        raise LookupError(f"There is no Visuals row for {target}/{report}, so none of its figures can be "
+                          "written. Run `flask define-visuals`, then publish or rebuild again.")
+    return v
+
+
 OTTAWA_SOURCES = ("onOttawaPublicHealth", "onOttawaOpenData", "onOttawaParamedic")
 
 
@@ -148,9 +166,7 @@ def v1_ottawa_export_clean(writer, target):
     present = [f for f in (weekly, open_data, paramedic) if f is not None]
     if not present:
         raise FileNotFoundError(f"None of {', '.join(OTTAWA_SOURCES)} found in the output directory!")
-    v = writer.visual(target, OTTAWA_REPORT)
-    if v is None:
-        return
+    v = _report_writer(writer, target, OTTAWA_REPORT)
 
     if weekly or open_data:
         v.use_source(_source(OPH_SOURCE, _OPH_ABOUT, _OPH_LINK, [f for f in (weekly, open_data) if f]))
@@ -262,9 +278,7 @@ def v1_winnipeg_export_clean(writer, target):
     present = [f for f in (paramedic, report) if f is not None]
     if not present:
         raise FileNotFoundError(f"None of {', '.join(WINNIPEG_SOURCES)} found in the output directory!")
-    v = writer.visual(target, WINNIPEG_REPORT)
-    if v is None:
-        return
+    v = _report_writer(writer, target, WINNIPEG_REPORT)
     if paramedic:
         v.use_source(_source(WFPS_SOURCE, _WFPS_ABOUT, _WFPS_LINK, [paramedic]))
         _winnipeg_paramedic(v, paramedic)
@@ -307,19 +321,42 @@ def _winnipeg_hood_ids():
         return {hood["id"] for hood in json.load(handle)["hoods"].get("winnipeg", [])}
 
 
+def _newest_day(rows, table):
+    """The newest dispatch date in one of the two tables: its weeks and months are whole up to
+    that day and no further."""
+    if rows.empty:
+        raise ValueError(f"the Winnipeg file's {table} table has no rows")
+    return pandas.to_datetime(rows["dispatch_date"]).max().date()
+
+
 def _winnipeg_paramedic(v, paramedic):
     """Patients by week and month for the city, by month and neighbourhood, and by month, age group
-    and gender. Only whole weeks and months are written (the file ends on its newest dispatch
-    date), and a week or month with no patient is a zero, not a gap."""
+    and gender. Only whole weeks and months are written, and a week or month with no patient is a
+    zero, not a gap.
+
+    The two tables are separate datasets on the portal, so each is whole up to ITS OWN newest
+    dispatch date (the file's "data until" is the later of the two): a table that stopped a few
+    days before the other must not have those days written as a week with fewer patients. And a
+    zero is only written for a substance the table still lists: one with no row at all has been
+    renamed or dropped by the source, and writing zeros for its whole history would publish that
+    as a fall to nothing."""
     from data_scraping.sources.mbWinnipegOpenData import START
     tables = paramedic.sheets()
-    weeks, months = _complete_weeks(START, paramedic.until), _complete_months(START, paramedic.until)
-    substances = tables["substance_use"]
-    counted = {metric: _patients(substances[substances["substance"] == word])
+    substances, naloxone = tables["substance_use"], tables["naloxone"]
+    listed = set(substances["substance"].dropna())
+    gone = [word for word in WFPS_SUBSTANCE_METRICS if word not in listed]
+    if gone:
+        raise ValueError(f"the Winnipeg substance table has no rows for {', '.join(gone)} (it lists: "
+                         f"{', '.join(sorted(map(str, listed)))}). If the source has renamed a substance, "
+                         "update WFPS_SUBSTANCE_METRICS.")
+    substances_end, naloxone_end = _newest_day(substances, "substance_use"), _newest_day(naloxone, "naloxone")
+    counted = {metric: (_patients(substances[substances["substance"] == word]), substances_end)
                for word, metric in WFPS_SUBSTANCE_METRICS.items()}
-    counted[WFPS_NALOXONE_METRIC] = _patients(tables["naloxone"])
+    counted[WFPS_NALOXONE_METRIC] = (_patients(naloxone), naloxone_end)
     on_the_map, unmapped = _winnipeg_hood_ids(), set()
-    for metric, patients in counted.items():
+    ages, genders = set(), set()
+    for metric, (patients, until) in counted.items():
+        weeks, months = _complete_weeks(START, until), _complete_months(START, until)
         day = pandas.to_datetime(patients["dispatch_date"])
         patients = patients.assign(
             week=(day - pandas.to_timedelta(day.dt.weekday, unit="D")).dt.strftime("%Y-%m-%d"),
@@ -331,6 +368,8 @@ def _winnipeg_paramedic(v, paramedic):
         for month in months:
             v.measure(metric, CITY_GEO_TYPE, WINNIPEG, month, int(by_month.get(month, 0)), time_frame_type="month")
         whole = patients[patients["month"].isin(months)]
+        ages |= set(whole["age"])
+        genders |= set(whole["gender"])
         for (month, age, gender), count in whole.groupby(["month", "age", "gender"]).size().items():
             v.measure(metric, CITY_GEO_TYPE, WINNIPEG, month, int(count), time_frame_type="month",
                       dimension=(AGE_DIMENSION, age), dimension2=(GENDER_DIMENSION, gender))
@@ -342,6 +381,23 @@ def _winnipeg_paramedic(v, paramedic):
     if unmapped:
         print(f"  ! Winnipeg neighbourhood(s) the map does not have: {', '.join(sorted(unmapped))}. Their "
               "patients are in the city's counts but not on the map (rebuild municipal_geo.json).")
+    _report_uncharted(ages, genders)
+
+
+def _report_uncharted(ages, genders):
+    """Say which age bands and genders in the file the age and gender chart has no place for. The
+    page counts their patients as "not recorded" (municipal._breakdown_block), which is right for
+    the source's own "Unknown" and wrong for a band it has added or respelled."""
+    from data_viz.municipal_cities import WINNIPEG_CITY
+    charted_ages = {band for _, bands in WINNIPEG_CITY.age_groups for band in bands}
+    new_ages = sorted(map(str, ages - charted_ages - {_UNKNOWN}))
+    new_genders = sorted(map(str, genders - set(WINNIPEG_CITY.genders) - {_UNKNOWN}))
+    if new_ages:
+        print(f"  ! Winnipeg age group(s) the age and gender chart has no row for: {', '.join(new_ages)}. Their "
+              "patients are shown as \"not recorded\" (add the band to the city's age_groups).")
+    if new_genders:
+        print(f"  ! Winnipeg gender(s) the age and gender chart has no column for: {', '.join(new_genders)}. Their "
+              "patients are shown as \"not recorded\".")
 
 
 def _winnipeg_report(v, report):

@@ -237,3 +237,29 @@ class TestTier2UsesTheSameRule:
         ratio = checks._settled_change_ratio(pandas.DataFrame(old), pandas.DataFrame(new),
                                              fake_spec().contract.sheets[None].revision)
         assert ratio == 0.5
+
+
+class TestTier2AndCompareCountTheSameThings:
+    """Two files where the two used to disagree: a row with no period, and a key listed twice."""
+
+    @staticmethod
+    def _both(tmp_path, old, new):
+        from data_scraping.contracts import read_frames
+        spec = fake_spec()
+        old_path, new_path = write_csv(tmp_path / "old.csv", old), write_csv(tmp_path / "new.csv", new)
+        frames = [read_frames(path, spec.contract)[None] for path in (old_path, new_path)]
+        ratio = checks._settled_change_ratio(*frames, spec.contract.sheets[None].revision)
+        settled = compare.file_changes(spec, old_path, new_path)["settled"]
+        return round(ratio * 100, 1), settled["percent"]
+
+    def test_a_row_with_no_period_is_not_a_settled_period(self, tmp_path):
+        # Counted as a period, the blank sorts first: 2023 then stops being the newest ("recent")
+        # period and its revision is called settled by one side only.
+        old = rows(("A", None, 1), ("A", "2022", 5), ("A", "2023", 2))
+        new = rows(("A", None, 1), ("A", "2022", 5), ("A", "2023", 9))
+        assert self._both(tmp_path, old, new) == (0.0, 0.0)
+
+    def test_a_key_listed_twice_counts_once_on_both_sides(self, tmp_path):
+        old = rows(("A", "2022", 1), ("A", "2022", 1), ("B", "2022", 2), ("A", "2023", 3))
+        new = rows(("A", "2022", 7), ("A", "2022", 7), ("B", "2022", 2), ("A", "2023", 3))
+        assert self._both(tmp_path, old, new) == (50.0, 50.0)

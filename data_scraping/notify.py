@@ -134,6 +134,9 @@ def send_source_notifications():
     about. Nothing is sent to an account that is not active."""
     base_url = current_app.config.get("PUBLIC_BASE_URL")
     if not base_url:
+        # An error, not a quiet return: until this is set nobody gets a "new data" email, and the
+        # task's own result line is only seen by someone reading the worker's task log.
+        logger.error("PUBLIC_BASE_URL is not set: no new-data emails were sent")
         return "PUBLIC_BASE_URL is not set: nothing sent"
     rows = (SourceNotifications.query.join(User, User.id == SourceNotifications.user_id)
             .filter(User.status == User.STATUS_ACTIVE)
