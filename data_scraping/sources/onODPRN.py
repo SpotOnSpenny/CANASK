@@ -1,99 +1,50 @@
-# Python Standard Library Dependencies
-import sys
-import os
-import urllib3
+# Ontario Drug Policy Research Network (ODPRN): the Office of the Chief Coroner's monthly opioid
+# and suspect drug-related death data (https://odprn.ca/occ-opioid-and-suspect-drug-related-death-data/,
+# the "Monthly Data" workbook).
+#
+# UPLOAD-ONLY. odprn.ca sits behind a bot check that turns away the pipeline's headless browser
+# (and any plain request), and that check is theirs to lift, not ours to get around. So there is no
+# scrape(): someone downloads the "Monthly Data" workbook in their own browser, runs it through
+# this module, and uploads the result on the Data Updates page:
+#
+#     python -m data_scraping.sources.onODPRN <downloaded.xlsx> [--until YYYY-MM-DD] [--out DIR]
+#
+# The downloaded workbook is laid out for reading (title rows, merged year headings, footnotes);
+# clean_workbook() reshapes the two sheets the cleaner reads into plain tables:
+#   "Provincial Substance Toxicity": year, month, opioid confirmed, opioid probable, stimulant, other drug
+#   "PHU Confirmed & Probable":      date (YYYYMM), one column per public health unit, All
+# "*" is the source's marker for a figure it is not publishing yet and is kept as text.
+#
+# No Selenium, and pandas reads the download through calamine (the source saves it in Excel's
+# "strict" format, which openpyxl cannot open).
+
+# Python Standard Library Imports
 import datetime
-import shutil
-import pandas
+import os
 
 # External Dependency Imports
-import openpyxl
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support import expected_conditions
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.common.exceptions import WebDriverException
+import pandas
 
 # Internal Dependency Imports
-sys.dont_write_bytecode = True
-sys.path.append("data_scraping/scraping_utilities")
-from driver import start_driver
-from checkUps import checkup_output
+from data_scraping.scraping_utilities import workbook
+
+KEY = "onODPRN"
+PROVINCIAL, PHU = "Provincial Substance Toxicity", "PHU Confirmed & Probable"
+PROVINCIAL_COLUMNS = ["year", "month", "opioid confirmed", "opioid probable", "stimulant", "other drug"]
 
 
-
-#######################################################################################
-#                                       Notes:                                        #
-#######################################################################################
-
-# TODO we need to remove strict mode from the downloaded file
-
-def scrape_national_dashboard(driver, file_in_dir = False, final_data_path = None):
-    # When re-cleaning an existing download (file_in_dir=True) no scrape runs to derive the output
-    # filename, so the caller MUST supply final_data_path. Fail loudly here rather than letting it stay
-    # None and surface as a cryptic pandas.ExcelWriter(None) error deep in the write step.
-    if file_in_dir and final_data_path is None:
-        raise ValueError("final_data_path is required when file_in_dir=True "
-                         "(no scrape runs to derive the output filename).")
-    # Instantiate things we need and check to see if there's already a file in the output directory
-    dataframes = []
-    http = urllib3.PoolManager()
-    output_dir, needed_files, existing_files = checkup_output(["onODPRN"])
-    if existing_files != []:
-        existing_file_updated = int(existing_files[0].split("_")[0])
-
-    raw_data_path = os.path.join(output_dir, "ontario_data.xlsx")
-
-    # When a file is already in the output dir, final_data_path is passed in as a bare
-    # filename; resolve it against output_dir so the cleaned file is written there too.
-    if file_in_dir and final_data_path is not None:
-        final_data_path = os.path.join(output_dir, os.path.basename(final_data_path))
-
-    # Load the Coroners Report page and get to data, also check the date of the report against existing scrapes to see if we need to run 
-    if not file_in_dir:
-        try:
-            driver.get("https://odprn.ca/occ-opioid-and-suspect-drug-related-death-data/")
-            monthly_data = WebDriverWait(driver, 30).until(expected_conditions.presence_of_element_located((By.XPATH, "//h3/*[contains(text(), 'Monthly Data')]/../..")))
-            download_button = monthly_data.find_element(By.XPATH, ".//a")
-            download_link = download_button.get_attribute("href")
-            last_updated = download_button.text
-        except WebDriverException as e:
-            # WebDriverException is the base of TimeoutException/NoSuchElementException, so it covers the
-            # whole step while still being narrow enough that an unrelated bug (or KeyboardInterrupt/
-            # SystemExit) isn't masked. Surface the real exception instead of a misleading "couldn't find
-            # the button", and re-raise so a failed scrape fails loudly rather than silently returning
-            # None (which downstream cleaning would read as "no data" and quietly produce nothing).
-            print(f"onODPRN: failed to reach the Monthly Data download button "
-                  f"({type(e).__name__}: {e})")
-            raise
-
-        #Check to see if we need to download the file using the text of the download button
-        month, year = last_updated.split(" ")
-        month = datetime.datetime.strptime(month.lower(), '%b').month
-        last_updated = int(f"{year}{month}01")
-        if existing_files != [] and last_updated <= existing_file_updated:
-            print("No new data available")
-            return
-        else:
-            print("New data available")
-    
-        final_data_path = os.path.join(output_dir, f"{last_updated}_onODPRN.xlsx")
-        with http.request('GET', download_link, preload_content=False) as response, open(raw_data_path, 'wb') as out_file:
-            out_file.write(response.data)
-            response.release_conn()
-
-    # Clean up the data and write it to the final file
-    pandas.set_option('future.no_silent_downcasting', True)
+def clean_workbook(raw_path):
+    """{sheet name: DataFrame} for the two sheets the cleaner reads, reshaped from the download.
+    Raises when either sheet is missing: a workbook with one of them would read as a real file."""
     clean_data = {}
-    data = pandas.read_excel(raw_data_path, engine="calamine", sheet_name=None) # excel file is in strict mode, so we need to use calamine
+    data = pandas.read_excel(raw_path, engine="calamine", sheet_name=None)
     for sheet in data.keys():
-        if sheet == "Figure" and sheet != "Data Notes":
-            pass
-        if sheet == "Provincial Substance Toxicity":
+        if sheet == PROVINCIAL:
             clean_data[sheet] = data[sheet].dropna(how="all")
             clean_data[sheet] = clean_data[sheet].iloc[3: -3]
             clean_data[sheet].iloc[:, 0] = clean_data[sheet].iloc[:, 0].ffill()
-            clean_data[sheet].columns = ["year", "month", "opioid confirmed", "opioid probable", "stimulant", "other drug"]
-        if sheet == "PHU Confirmed & Probable":
+            clean_data[sheet].columns = PROVINCIAL_COLUMNS
+        if sheet == PHU:
             clean_data[sheet] = data[sheet].dropna(how="all")
             clean_data[sheet] = clean_data[sheet].iloc[1: -3]
             clean_data[sheet] = clean_data[sheet].drop(clean_data[sheet].index[1]).drop(clean_data[sheet].index[3])
@@ -102,36 +53,53 @@ def scrape_national_dashboard(driver, file_in_dir = False, final_data_path = Non
             clean_data[sheet] = clean_data[sheet].drop(clean_data[sheet].index[0])
             clean_data[sheet].iloc[:, 0] = clean_data[sheet].iloc[:, 0].ffill()
             clean_data[sheet].iloc[:, 1] = clean_data[sheet].iloc[:, 1].apply(lambda x: f"{x:02}")
-            clean_data[sheet]["date"]= clean_data[sheet].apply(lambda row: f"{row.iloc[0]}{row.iloc[1]}", axis=1)
+            clean_data[sheet]["date"] = clean_data[sheet].apply(lambda row: f"{row.iloc[0]}{row.iloc[1]}", axis=1)
             clean_data[sheet] = clean_data[sheet].drop(clean_data[sheet].columns[0], axis=1)
             cols = clean_data[sheet].columns.tolist()
             cols = cols[-1:] + cols[:-1]
             clean_data[sheet] = clean_data[sheet][cols]
+    missing = [sheet for sheet in (PROVINCIAL, PHU) if sheet not in clean_data]
+    if missing:
+        raise ValueError(f"the workbook has no sheet named {', '.join(missing)} (it has: {', '.join(data)})")
+    return clean_data
 
-    print(f"onODPRN: writing {len(clean_data)} sheet(s) to {final_data_path}")
-    # No per-sheet try/except: a failed sheet must abort the write, not silently emit a file that looks
-    # valid but is missing sheets (downstream pull_data/cleaners would then quietly see fewer/no rows).
-    with pandas.ExcelWriter(final_data_path) as writer:
-        for sheet in clean_data.keys():
-            clean_data[sheet].to_excel(writer, sheet_name=sheet, index=False)
 
-    # Clean up the raw download and any superseded prior output -- only when we actually scraped a new
-    # file (file_in_dir=True means we're re-cleaning an existing one, so there's nothing to discard and
-    # the "old" file may be the very file we just rewrote).
-    if not file_in_dir:
-        if os.path.exists(raw_data_path):
-            os.remove(raw_data_path)
-        # Remove every superseded prior output, not just the first -- pull_data() picks by filename date,
-        # so any stale *_onODPRN.xlsx left behind could be read instead of the one just written.
-        for stale in existing_files:
-            print(f"onODPRN: removing superseded file {stale}")
-            os.remove(os.path.join(output_dir, stale))
+def newest_month(sheets):
+    """First day of the newest month the health-unit sheet covers."""
+    newest = str(int(pandas.to_numeric(sheets[PHU]["date"]).max()))
+    return datetime.date(int(newest[:4]), int(newest[4:6]), 1)
 
-#######################################################################################
 
-# Test code below
-if __name__ == '__main__':
-    #driver = start_driver(headless=False, download_dir=True)
-    driver = None
-    scrape_national_dashboard(driver, file_in_dir = True, final_data_path = "20260619_20260501_onODPRN.xlsx")
-    #driver.quit()
+def _cell(value):
+    """A cell for the workbook: whole numbers as ints, "*" and names as text, blanks empty."""
+    if value is None or (isinstance(value, float) and value != value):
+        return None
+    number = pandas.to_numeric(value, errors="coerce")
+    if number == number:
+        return int(number) if float(number).is_integer() else float(number)
+    return str(value)
+
+
+def convert(raw_path, out_dir, until=None, scraped_on=None):
+    """Write the cleaned workbook for a downloaded one and return its path. `until` defaults to
+    the newest month in the data; the name follows the pipeline's <scraped>_<until>_<source>."""
+    sheets = clean_workbook(raw_path)
+    until = until or newest_month(sheets)
+    scraped_on = scraped_on or datetime.date.today()
+    path = os.path.join(out_dir, f"{scraped_on:%Y%m%d}_{until:%Y%m%d}_{KEY}.xlsx")
+    workbook.write_workbook(path, {
+        name: ([str(column) for column in frame.columns],
+               [[_cell(value) for value in row] for row in frame.itertuples(index=False)])
+        for name, frame in sheets.items()})
+    return path
+
+
+# Manual run: python -m data_scraping.sources.onODPRN <downloaded.xlsx> [--until YYYY-MM-DD] [--out DIR]
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Clean a downloaded ODPRN 'Monthly Data' workbook for upload.")
+    parser.add_argument("downloaded", help="the workbook as downloaded from odprn.ca")
+    parser.add_argument("--until", type=datetime.date.fromisoformat, help="data until (YYYY-MM-DD); default: the newest month in the data")
+    parser.add_argument("--out", default=os.path.join(os.getcwd(), "output"), help="folder to write into (default: ./output)")
+    options = parser.parse_args()
+    print(convert(options.downloaded, options.out, until=options.until))

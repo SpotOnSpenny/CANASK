@@ -73,9 +73,9 @@ def test_new_data_is_one_workbook_with_three_sheets(tmp_path, monkeypatch, caplo
     assert sheets["monthly"] == (("month", "calls"), [("2026-09", 530), ("2026-10", 496)])
     assert sheets["neighbourhoods"][0] == pm.SHEETS["neighbourhoods"][0]
     assert sheets["neighbourhoods"][1] == [
-        ("2025-11", "2026-10", 3001, "Airport", 9, None),                       # rate suppressed
-        ("2025-11", "2026-10", 3031, "Constance Bay", None, None),              # count suppressed too
-        ("2025-11", "2026-10", 3061, "Katimavik - Hazeldean", 14, 114.942529)]   # rate rounded to 6 dp
+        ("2025-11", "2026-10", 3001, "Airport", 9, None, "2026-11-23"),                       # rate suppressed
+        ("2025-11", "2026-10", 3031, "Constance Bay", None, None, "2026-11-23"),              # count suppressed too
+        ("2025-11", "2026-10", 3061, "Katimavik - Hazeldean", 14, 114.942529, "2026-11-23")]   # rate rounded to 6 dp
     assert "1 chart row(s) with no neighbourhood were left out" in caplog.text
     assert [p.name for p in tmp_path.iterdir()] == ["20261123_20261123_onOttawaParamedic.xlsx"]
 
@@ -110,6 +110,54 @@ def test_merging_unchanged_data_onto_itself_reproduces_the_file(tmp_path, monkey
     live = pm.scrape(_ctx(first_dir)).path
     again = pm.scrape(_ctx(second_dir, seen_on=D(2026, 11, 22), live=live)).path
     assert checks.file_hash(live) == checks.file_hash(again)
+
+
+def _pull(tmp_path, monkeypatch, name, live=None, seen_on=None, **dashboard):
+    """One scrape into its own folder -> the neighbourhood rows it wrote, and the file."""
+    _dashboard(monkeypatch, **dashboard)
+    folder = tmp_path / name
+    folder.mkdir()
+    path = pm.scrape(_ctx(folder, seen_on=seen_on, live=live)).path
+    return workbook.read_workbook(path)["neighbourhoods"][1], path
+
+
+def test_each_window_keeps_the_date_it_was_pulled(tmp_path, monkeypatch):
+    """The dashboard's title is the only name a window has, and it has been wrong: the date a
+    window was read is what tells two of them apart later."""
+    _, live = _pull(tmp_path, monkeypatch, "first", refreshed=D(2026, 11, 16), hoods=[_hood(3001, "Airport", "8L", "''")],
+                    title="Rate of ... by ONS neighborhood, October 2025 to September 2026")
+    rows, _ = _pull(tmp_path, monkeypatch, "second", live=live, seen_on=D(2026, 11, 16))
+    assert {(row[0], row[1]): row[6] for row in rows} == {
+        ("2025-10", "2026-09"): "2026-11-16", ("2025-11", "2026-10"): "2026-11-23"}
+
+
+def test_a_pull_date_moves_only_when_the_figures_do(tmp_path, monkeypatch):
+    _, live = _pull(tmp_path, monkeypatch, "first", refreshed=D(2026, 11, 23))
+    revised = [_hood(3001, "Airport", "10L", "''"), *HOODS[2:]]            # Airport: 9 -> 10 calls
+    rows, _ = _pull(tmp_path, monkeypatch, "second", live=live, seen_on=D(2026, 11, 23), refreshed=D(2026, 11, 30),
+                    hoods=revised)
+    assert {row[3]: (row[4], row[6]) for row in rows} == {
+        "Airport": (10, "2026-11-30"),                         # read again with a new figure
+        "Constance Bay": (None, "2026-11-23"), "Katimavik - Hazeldean": (14, "2026-11-23")}
+
+
+def test_a_refresh_that_changes_no_figure_reproduces_the_file(tmp_path, monkeypatch):
+    """Otherwise every refresh of the dashboard would be a new version, figures changed or not."""
+    _, live = _pull(tmp_path, monkeypatch, "first", refreshed=D(2026, 11, 23))
+    _, again = _pull(tmp_path, monkeypatch, "second", live=live, seen_on=D(2026, 11, 23), refreshed=D(2026, 11, 24))
+    assert checks.file_hash(live) == checks.file_hash(again)
+
+
+def test_a_live_version_from_before_pull_dates_is_given_what_is_known(tmp_path, monkeypatch):
+    """Its newest window was read on that version's own date (in its file name); when an earlier
+    window was read is not known, and stays blank."""
+    live = tmp_path / "38_20261116_20261116_onOttawaParamedic.xlsx"
+    before = pm.SHEETS["neighbourhoods"][0][:-1]
+    workbook.write_workbook(live, {"neighbourhoods": (before, [
+        ("2025-09", "2026-08", 3001, "Airport", 7, None), ("2025-10", "2026-09", 3001, "Airport", 8, None)])})
+    rows, _ = _pull(tmp_path, monkeypatch, "work", live=live, seen_on=D(2026, 11, 16))
+    assert sorted({(row[1], row[6]) for row in rows}, key=str) == sorted(
+        {("2026-08", None), ("2026-09", "2026-11-16"), ("2026-10", "2026-11-23")}, key=str)
 
 
 def test_a_live_version_with_other_columns_is_refused(tmp_path, monkeypatch):

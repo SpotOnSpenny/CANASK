@@ -41,6 +41,16 @@ def test_beat_schedule_and_timezone():
     assert beat["nightly-refresh"]["schedule"] == crontab(hour=1, minute=0)
     assert beat["nightly-report"]["schedule"] == crontab(hour=6, minute=0)
     assert beat["sweep-stuck-runs"]["schedule"] == crontab(minute=30)
+    # The new-data emails go out after the nightly run (01:00) and the admins' report (06:00), on
+    # the default queue: they must not wait behind a scrape.
+    assert beat["source-notifications"]["schedule"] == crontab(hour=7, minute=0)
+    assert beat["source-notifications"]["task"] == data_collection.source_notifications.name
+    assert data_collection.source_notifications.name not in celery_app.conf.task_routes
+
+
+def test_source_notifications_task_sends_the_morning_emails(db_session, monkeypatch):
+    monkeypatch.setattr("data_scraping.notify.send_source_notifications", lambda: "sent 3")
+    assert data_collection.source_notifications() == "sent 3"
 
 
 def test_scrape_tasks_route_to_scrape_queue():

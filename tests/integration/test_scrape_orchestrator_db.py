@@ -439,6 +439,101 @@ class TestUpload:
         assert swept_mid_flight == [0]
 
 
+@pytest.fixture()
+def history_env(fake_env, monkeypatch):
+    """The fake source, able to take history: a file is "in the old layout" when it has an Era
+    column, which only the history check accepts for a month before 2024."""
+    import dataclasses
+    import pandas
+
+    def history_check(path, data_until):
+        if "Era" in pandas.read_csv(path).columns and data_until >= D(2024, 1, 1):
+            raise ValueError("old layout in a current month")
+
+    spec = dataclasses.replace(fake_env.spec, contract=dataclasses.replace(fake_env.spec.contract, history=history_check))
+    monkeypatch.setitem(registry.SOURCES, spec.key, spec)
+    added = []
+    monkeypatch.setitem(orchestrator.HISTORY_REBUILDERS, "v1", lambda s, run, st: added.append(run.id))
+    fake_env.spec, fake_env.added = spec, added
+    fake_env.user = make_user(site_admin=True)
+    orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+    _scrape_returns(fake_env.tmp, fx.good_rows(extra_year="2025"), D(2025, 12, 31))
+    fake_env.live = _scrape_run(fake_env)
+    orchestrator.set_setting("fakeSource", "auto_publish", False, None)
+    return fake_env
+
+
+def _history_upload(env, until=D(2023, 12, 31), rows=None, name="old.csv"):
+    path = fx.write_csv(env.tmp / name, rows or fx.good_rows())
+    run = orchestrator.create_upload_run("fakeSource", path, name, until, env.user.id, history=True, storage=env.store)
+    return orchestrator.process_upload(run.id, storage=env.store)
+
+
+class TestHistoryUpload:
+    """A file older than the live version, added to the history: it is published without ever
+    becoming the live version."""
+
+    def test_it_is_held_like_any_upload_and_marked_as_history(self, history_env):
+        run = _history_upload(history_env)
+        assert (run.trigger, run.status) == ("history", "held") and "/scrapes/" in run.s3_key
+        assert [c["level"] for c in run.check_results] == ["pass", "pass"]
+        assert history_env.added == [] and history_env.rebuilt == [history_env.live.id]
+
+    def test_publishing_adds_it_and_leaves_the_live_version_alone(self, history_env):
+        run = _history_upload(history_env)
+        run = orchestrator.publish_run(run.id, history_env.user.id, storage=history_env.store)
+        assert run.status == "published" and not run.is_active
+        assert orchestrator.active_run("fakeSource").id == history_env.live.id
+        assert history_env.added == [run.id]
+        assert history_env.rebuilt == [history_env.live.id]       # the normal rebuild did not run again
+        log = UserActivity.query.filter_by(activity_type="scrape_published").order_by(UserActivity.id.desc()).first()
+        assert "history" in log.details
+
+    def test_with_auto_publish_it_goes_straight_in(self, history_env):
+        orchestrator.set_setting("fakeSource", "auto_publish", True, None)
+        run = _history_upload(history_env)
+        assert run.status == "published" and not run.is_active and history_env.added == [run.id]
+
+    def test_a_file_that_is_not_older_than_the_live_version_is_refused(self, history_env):
+        run = _history_upload(history_env, until=D(2025, 12, 31))
+        assert run.status == "rejected" and "/rejected/" in run.s3_key
+        assert "older than the live version" in run.check_results[-1]["message"]
+        assert history_env.added == []
+
+    def test_it_is_checked_in_the_layout_of_its_month(self, history_env):
+        old_layout = [dict(row, Era="old") for row in fx.good_rows()]
+        assert _history_upload(history_env, until=D(2023, 12, 31), rows=old_layout).status == "held"
+        refused = _history_upload(history_env, until=D(2024, 6, 30), rows=old_layout, name="mid.csv")
+        assert refused.status == "rejected" and "old layout in a current month" in refused.check_results[0]["message"]
+
+    def test_the_same_file_twice_is_not_added_twice(self, history_env):
+        first = _history_upload(history_env)
+        again = _history_upload(history_env)
+        assert again.status == "no_new_data" and str(first.id) in again.check_results[-1]["message"]
+
+    def test_a_source_that_takes_no_history_refuses_the_mode(self, fake_env):
+        user = make_user(site_admin=True)
+        path = fx.write_csv(fake_env.tmp / "old.csv", fx.good_rows())
+        with pytest.raises(ValueError, match="history"):
+            orchestrator.create_upload_run("fakeSource", path, "old.csv", D(2023, 12, 31), user.id, history=True,
+                                           storage=fake_env.store)
+        assert ScrapeRun.query.count() == 0
+
+    def test_history_is_never_something_to_roll_back_to(self, history_env):
+        run = _history_upload(history_env)
+        orchestrator.publish_run(run.id, history_env.user.id, storage=history_env.store)
+        assert orchestrator.rollback_candidates("fakeSource") == []
+
+    def test_a_failed_add_is_reported_and_changes_nothing(self, history_env, monkeypatch):
+        def boom(spec, run, store):
+            raise RuntimeError("ingest broke")
+        monkeypatch.setitem(orchestrator.HISTORY_REBUILDERS, "v1", boom)
+        run = _history_upload(history_env)
+        run = orchestrator.publish_run(run.id, history_env.user.id, storage=history_env.store)
+        assert run.status == "publish_failed" and "ingest broke" in run.error
+        assert orchestrator.active_run("fakeSource").id == history_env.live.id
+
+
 class TestRollback:
     def test_rollback_reactivates_and_pins(self, fake_env):
         user = make_user(site_admin=True)
@@ -657,6 +752,22 @@ class TestReport:
         assert len(data["ran"]) == 2
         assert data["updated"][0]["source"] == "Fake Source"
         assert data["issues"][0]["status"] == "failed"
+
+    def test_history_is_reported_as_history_and_is_not_new_data(self, history_env):
+        """An older month added to the history does not move the source's dates, and it does not
+        make a source that has had nothing new look fresh."""
+        from data_scraping.report import collect_report, render_report
+        history_env.live.finished_at = datetime.datetime(2026, 1, 1)
+        db.session.commit()
+        run = _history_upload(history_env)
+        orchestrator.publish_run(run.id, history_env.user.id, storage=history_env.store)
+        data = collect_report(orchestrator._now() + datetime.timedelta(minutes=1))
+        added = [u for u in data["updated"] if u["history"]]
+        assert [(u["source"], u["to"]) for u in added] == [("Fake Source", D(2023, 12, 31))]
+        status = {row["key"]: row for row in data["status"]}
+        assert status["fakeSource"]["stale"] and status["fakeSource"]["stale_days"] > 30
+        _, html = render_report(data)
+        assert "older data added" in html and "2025-12-31 →" not in html
 
     def test_staleness_flag(self, fake_env):
         run = ScrapeRun(source_key="fakeSource", trigger="upload", status="published", is_active=True,

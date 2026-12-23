@@ -989,39 +989,52 @@ class TestEmitDrugcheckFoundSubstances:
 
     def test_totals_per_geo_period_expected_at_both_grains(self):
         facts = set(self._emit().facts)
-        assert ("Alberta||QTHC", "2026-01", 1, "Fentanyl", "__total__", "month") in facts
-        assert ("Alberta||QTHC", "2026-02", 1, "Fentanyl", "__total__", "month") in facts
-        assert ("Alberta||QTHC", "2026-Q1", 2, "Fentanyl", "__total__", "quarter") in facts
-        assert ("Quebec||Oasis", "2026-01", 1, "Cocaine", "__total__", "month") in facts
-        assert ("Alberta||QTHC", "2026-01", 1, "Unknown", "__total__", "month") in facts
+        assert ("Alberta", "2026-01", 1, "Fentanyl", "__total__", "month") in facts
+        assert ("Alberta", "2026-02", 1, "Fentanyl", "__total__", "month") in facts
+        assert ("Alberta", "2026-Q1", 2, "Fentanyl", "__total__", "quarter") in facts
+        assert ("Quebec", "2026-01", 1, "Cocaine", "__total__", "month") in facts
+        assert ("Alberta", "2026-01", 1, "Unknown", "__total__", "month") in facts
         assert not any(f[3] is None or f[3] == "Unknown substance" or f[3] == "Ketamine" for f in facts)
 
     def test_group_any_counts_a_sample_once(self):
         facts = set(self._emit().facts)
         # one sample, two cutting agents (and two spellings of one of them) -> any = 1
-        assert ("Alberta||QTHC", "2026-01", 1, "Fentanyl", "cutting_agents|__any__", "month") in facts
-        assert ("Alberta||QTHC", "2026-01", 1, "Fentanyl", "cutting_agents|Caffeine", "month") in facts
-        assert ("Alberta||QTHC", "2026-01", 1, "Fentanyl", "cutting_agents|Erythritol", "month") in facts
+        assert ("Alberta", "2026-01", 1, "Fentanyl", "cutting_agents|__any__", "month") in facts
+        assert ("Alberta", "2026-01", 1, "Fentanyl", "cutting_agents|Caffeine", "month") in facts
+        assert ("Alberta", "2026-01", 1, "Fentanyl", "cutting_agents|Erythritol", "month") in facts
         # the quarter rolls both fentanyl samples up: both carried fentanyl, one also its analogue
-        assert ("Alberta||QTHC", "2026-Q1", 2, "Fentanyl", "fentanyl_analogues|__any__", "quarter") in facts
-        assert ("Alberta||QTHC", "2026-Q1", 2, "Fentanyl", "fentanyl_analogues|Fentanyl", "quarter") in facts
-        assert ("Alberta||QTHC", "2026-Q1", 1, "Fentanyl", "fentanyl_analogues|Para-fluorofentanyl", "quarter") in facts
-        assert ("Alberta||QTHC", "2026-Q1", 1, "Fentanyl", "medetomidine|__any__", "quarter") in facts
+        assert ("Alberta", "2026-Q1", 2, "Fentanyl", "fentanyl_analogues|__any__", "quarter") in facts
+        assert ("Alberta", "2026-Q1", 2, "Fentanyl", "fentanyl_analogues|Fentanyl", "quarter") in facts
+        assert ("Alberta", "2026-Q1", 1, "Fentanyl", "fentanyl_analogues|Para-fluorofentanyl", "quarter") in facts
+        assert ("Alberta", "2026-Q1", 1, "Fentanyl", "medetomidine|__any__", "quarter") in facts
 
     def test_method_breakdown_keys(self):
         facts = set(self._emit().facts)
         # Jan fentanyl: strip only; Feb fentanyl: strip + FTIR para-fluorofentanyl -> the quarter has
         # 2 fentanyl samples overall, 2 by strip, 0 by FTIR; the analogue 1 by FTIR.
-        assert ("Alberta||QTHC", "2026-Q1", 2, "Fentanyl", "fentanyl_analogues|Fentanyl|strip", "quarter") in facts
+        assert ("Alberta", "2026-Q1", 2, "Fentanyl", "fentanyl_analogues|Fentanyl|strip", "quarter") in facts
         assert not any(f[4] == "fentanyl_analogues|Fentanyl|ftir" for f in facts)
-        assert ("Alberta||QTHC", "2026-Q1", 1, "Fentanyl", "fentanyl_analogues|Para-fluorofentanyl|ftir", "quarter") in facts
-        assert ("Alberta||QTHC", "2026-01", 1, "Fentanyl", "cutting_agents|Caffeine|ftir", "month") in facts
-        assert ("Alberta||QTHC", "2026-01", 1, "Fentanyl", "medetomidine|Medetomidine|strip", "month") in facts
+        assert ("Alberta", "2026-Q1", 1, "Fentanyl", "fentanyl_analogues|Para-fluorofentanyl|ftir", "quarter") in facts
+        assert ("Alberta", "2026-01", 1, "Fentanyl", "cutting_agents|Caffeine|ftir", "month") in facts
+        assert ("Alberta", "2026-01", 1, "Fentanyl", "medetomidine|Medetomidine|strip", "month") in facts
 
     def test_strip_and_ftir_hits_land_in_their_groups(self):
         facts = set(self._emit().facts)
-        assert ("Alberta||QTHC", "2026-01", 1, "Fentanyl", "medetomidine|Medetomidine", "month") in facts
-        assert ("Quebec||Oasis", "2026-01", 1, "Cocaine", "cocaine|Cocaine", "month") in facts
+        assert ("Alberta", "2026-01", 1, "Fentanyl", "medetomidine|Medetomidine", "month") in facts
+        assert ("Quebec", "2026-01", 1, "Cocaine", "cocaine|Cocaine", "month") in facts
+
+    def test_sites_of_a_province_are_added_up_and_never_named(self):
+        """Facts are keyed by province only: two sites in one province land in ONE fact, and no
+        fact carries a site name (the browser must not be able to tell the sites apart)."""
+        from data_viz.generate_visuals import _emit_drugcheck_found_substances
+        frame = self._frame()
+        other_site = frame.iloc[[0]].assign(**{"Site/Organization": "Second Site"})
+        v = _FactRecorder()
+        _emit_drugcheck_found_substances(v, pandas.concat([frame, other_site], ignore_index=True))
+        facts = set(v.facts)
+        assert ("Alberta", "2026-01", 2, "Fentanyl", "__total__", "month") in facts
+        assert ("Alberta", "2026-01", 2, "Fentanyl", "cutting_agents|Caffeine", "month") in facts
+        assert {f[0] for f in facts} == {"Alberta", "Quebec"}
 
     def test_publishes_group_order_as_an_option(self):
         from data_viz.drugcheck_substances import group_order
@@ -1033,6 +1046,111 @@ class TestEmitDrugcheckFoundSubstances:
         for group in load_found_groups()["groups"].values():
             for label in group["substances"]:
                 assert "|" not in label and label != "__any__" and label != "__total__"
+
+
+class TestDrugcheckFactsAreKeyedByProvince:
+    """The treemap and the expected-vs-actual bar, like the found-substance lines above: a fact's
+    geo is the province, the sites inside it are added up, and a site's name is in no fact."""
+
+    def _frame(self):
+        from data_viz.drugcheck_substances import FTIR_COLS, STRIP_COLS
+        base = {col: "Not done" for col in STRIP_COLS}
+        base.update({col: None for col in FTIR_COLS})
+        base.update({"Expected Drug Category (1)": "Opioids", "Expected Drug (1)": "Fentanyl",
+                     "FTIR (1)": "Fentanyl", "_month": "2026-01"})
+        return pandas.DataFrame([
+            dict(base, **{"Province": "Quebec", "Site/Organization": "Site A"}),
+            dict(base, **{"Province": "Quebec", "Site/Organization": "Site B"}),
+            dict(base, **{"Province": "Alberta", "Site/Organization": "Site C"}),
+            dict(base, **{"Province": "Alberta", "Site/Organization": None}),   # no site: not counted
+        ])
+
+    def _facts(self, emitter):
+        import data_viz.generate_visuals as gv
+        v = _FactRecorder()
+        getattr(gv, emitter)(v, self._frame())
+        return v.facts
+
+    def test_treemap(self):
+        assert sorted(self._facts("_emit_drugcheck_treemap")) == [
+            ("Alberta", "2026-01", 1, "Opioids", "Fentanyl", "month"),
+            ("Quebec", "2026-01", 2, "Opioids", "Fentanyl", "month"),
+        ]
+
+    def test_expected_vs_actual(self):
+        assert sorted(self._facts("_emit_drugcheck_expected_actual")) == [
+            ("Alberta", "2026-01", 1, "Fentanyl", "expected_only", "month"),
+            ("Quebec", "2026-01", 2, "Fentanyl", "expected_only", "month"),
+        ]
+
+    @pytest.mark.parametrize("emitter", ["_emit_drugcheck_treemap", "_emit_drugcheck_expected_actual",
+                                         "_emit_drugcheck_found_substances"])
+    def test_no_fact_names_a_site(self, emitter):
+        for fact in self._facts(emitter):
+            assert not any("Site" in str(part) or "||" in str(part) for part in fact), fact
+
+    def test_the_manifest_offers_a_province_filter_and_nothing_narrower(self):
+        import json
+        import os
+
+        from data_viz.visual_definitions import MANIFEST_DIR
+        with open(os.path.join(MANIFEST_DIR, "drugchecking.json")) as handle:
+            visuals = json.load(handle)["visuals"]
+        assert len(visuals) == 3
+        for entry in visuals:
+            assert entry["geo_type"] == "sample_province", entry["visual_id"]
+            levels = entry["visual_options"].get("geo_levels")
+            assert levels in (None, ["Province"]), entry["visual_id"]
+            assert "site" not in json.dumps(entry["visual_options"]).lower(), entry["visual_id"]
+
+
+class TestDrugcheckWithheldSites:
+    """The Friendship Centre's samples are in the workbook but in no chart (Indigenous data whose
+    handling is still being discussed with its owners). Lifting this is a deliberate, reviewed
+    change to _DRUGCHECK_WITHHELD_SITE_FRAGMENTS, not a refactoring accident."""
+
+    @pytest.mark.parametrize("name", [
+        "Nēwo Yōtina Friendship Centre",      # the workbook's spelling
+        "Nïwo Yëtina Friendship Centre",      # an earlier guess at the accents
+        "N?wo Y?tina Friendship Centre",      # the CSV export's lost accents
+        "  newo yotina  FRIENDSHIP   centre ",
+        "Some Other Friendship Center",
+    ])
+    def test_every_spelling_is_withheld(self, name):
+        from data_viz.generate_visuals import _drugcheck_site_withheld
+        assert _drugcheck_site_withheld(name) is True
+
+    @pytest.mark.parametrize("name", ["QTHC", "Prairie Harm Reduction", "PACT de rue", "L'Anonyme",
+                                      "Dopamine", "Oasis", "", None, float("nan")])
+    def test_other_sites_are_not(self, name):
+        from data_viz.generate_visuals import _drugcheck_site_withheld
+        assert _drugcheck_site_withheld(name) is False
+
+    def test_the_loader_drops_the_rows_before_any_chart_counts_them(self, monkeypatch, capsys):
+        import data_viz.generate_visuals as gv
+        from data_viz.drugcheck_substances import FTIR_COLS, STRIP_COLS
+        row = {col: "Not done" for col in STRIP_COLS}
+        row.update({col: None for col in FTIR_COLS})
+        row.update({f"{col} Drug Category": None for col in FTIR_COLS})
+        row.update({"Visit Date": "2026-01-15", "Expected Drug Category (1)": "Opioids",
+                    "Expected Drug (1)": "Fentanyl", "Expected Drug (2)": None,
+                    "Expected Drug Category (2)": None, "FTIR (1)": "Fentanyl"})
+        frame = pandas.DataFrame([
+            dict(row, **{"Province": "Saskatchewan", "Site/Organization": "Nēwo Yōtina Friendship Centre"}),
+            dict(row, **{"Province": "Saskatchewan", "Site/Organization": "N?wo Y?tina Friendship Centre "}),
+            dict(row, **{"Province": "Sask", "Site/Organization": "Prairie Harm Reduction"}),
+        ])
+        monkeypatch.setattr(gv, "pull_data", lambda keys: {"drugChecking": {
+            "dataframe": frame, "date_updated": "x", "data_until": "y"}})
+        _, loaded = gv._drugcheck_load()
+        assert list(loaded["Site/Organization"]) == ["Prairie Harm Reduction"]
+        assert "2 drugChecking row(s) left out" in capsys.readouterr().out
+        for emitter in (gv._emit_drugcheck_treemap, gv._emit_drugcheck_expected_actual,
+                        gv._emit_drugcheck_found_substances):
+            v = _FactRecorder()
+            emitter(v, loaded)
+            totals = [f for f in v.facts if f[4] in ("Fentanyl", "expected_only", "__total__") and f[5] == "month"]
+            assert [(f[0], f[2]) for f in totals] == [("Saskatchewan", 1)], emitter.__name__
 
 
 class TestDrugcheckExpectedCanon:
@@ -1089,7 +1207,7 @@ class TestDrugcheckSourceName:
             def use_source(self, source):
                 used.append(source)
 
-            def retire_geo(self, geo):
+            def retire_geos_like(self, pattern):
                 pass
 
         class _Writer:

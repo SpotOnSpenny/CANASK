@@ -37,6 +37,11 @@ def _das_validate(path):
     validate_das_workbook(path)
 
 
+def _das_validate_history(path, data_until):
+    from data_viz.das_ingest import validate_das_history
+    validate_das_history(path, data_until)
+
+
 # drugChecking's harmonized export: headers vary by cycle (see DRUGCHECK_COLUMN_RENAMES in
 # generate_visuals.py), so the contract normalizes through the same renames the cleaner uses before
 # checking columns. "Visit Date" is "any" because it's mixed strings/datetimes by design (see
@@ -251,8 +256,76 @@ OTTAWA_PARAMEDIC_CONTRACT = FileContract(ext="xlsx", sheets={
     "monthly": SheetContract(required={"month": "text", "calls": "number"}, min_rows=12),
     "neighbourhoods": SheetContract(
         required={"period_start": "text", "period_end": "text", "neighbourhood_id": "number",
-                  "neighbourhood_name": "text", "calls": "number", "rate_per_100k": "number"}, min_rows=100),
+                  "neighbourhood_name": "text", "calls": "number", "rate_per_100k": "number",
+                  # When the row's figures were first read as they stand; blank = not known (a
+                  # window pulled before the column existed).
+                  "pulled_on": "date"}, min_rows=100),
 })
+
+
+# The Winnipeg Fire Paramedic Service's two substance tables, row by row from 2023 (the scraper's
+# TABLES is the field mapping -- data_scraping/sources/mbWinnipegOpenData.py). No revision config:
+# a sheet is a list of patients, not a series. Age, ward and neighbourhood may be blank on a row.
+_WFPS_ROW = {"incident_number": "number", "patient_number": "number", "dispatch_date": "date",
+             "dispatch_time": "text", "age": "text", "gender": "text", "ward": "text",
+             "neighbourhood_id": "text", "neighbourhood": "text"}
+_WFPS_GENDERS = frozenset({"Male", "Female", "Unknown"})
+WINNIPEG_OPEN_DATA_CONTRACT = FileContract(ext="xlsx", sheets={
+    "substance_use": SheetContract(
+        required={**_WFPS_ROW, "substance": "text"},
+        known_values={"substance": frozenset({"Alcohol", "Cocaine", "Crystal Meth", "Marijuana", "Opioids"}),
+                      "gender": _WFPS_GENDERS},
+        min_rows=40000),
+    "naloxone": SheetContract(
+        required={**_WFPS_ROW, "naloxone_administrations": "number"},
+        known_values={"gender": _WFPS_GENDERS}, min_rows=12000),
+})
+
+# Alberta's substance use surveillance dashboard: one sheet per chart, at every choice its dropdowns
+# offer, plus an index. The sheets, their columns and their row floors are the source's own list
+# (data_scraping/sources/abSubstanceSurveillance.py::SHEETS; that module imports nothing the web
+# image lacks). A chart Alberta adds arrives as an extra sheet, which passes with a notice. No
+# revision config: the sheets differ too much for one, and nothing reads them yet.
+def _alberta_contract():
+    from data_scraping.sources import abSubstanceSurveillance as alberta
+    index = SheetContract(
+        required={column: "number" if column == "rows" else "text" for column in alberta.INDEX_COLUMNS},
+        min_rows=len(alberta.SHEETS))
+    return FileContract(ext="xlsx", sheets={
+        alberta.INDEX: index,
+        **{name: SheetContract(required=dict(sheet.columns), min_rows=sheet.min_rows)
+           for name, sheet in alberta.SHEETS.items()}})
+
+
+ALBERTA_CONTRACT = _alberta_contract()
+
+# Manitoba Health's quarterly harms report: the numbers behind seven of its charts as one tidy
+# table (data_scraping/sources/mbHarmsReport.py). The report revises its recent quarters.
+MANITOBA_REPORT_CONTRACT = FileContract(ext="csv", sheets={None: SheetContract(
+    required={"figure": "text", "series": "text", "quarter": "text", "value": "number"},
+    known_values={"figure": frozenset({"deaths", "hospitalizations", "ed_visits", "overdose_ed_visits",
+                                       "wfps_incidents", "wfps_naloxone_patients", "take_home_naloxone_kits"})},
+    min_rows=350,
+    revision=RevisionConfig(period_column="quarter", value_column="value", key_columns=("figure", "series"),
+                            recent_periods=4),
+)})
+
+
+def _coroners_cells(path):
+    """The BC Coroners workbook cell by cell for the Compare view: one table per (title, grain) the
+    scraper reads as a time series, rows by their label, columns by period."""
+    from data_scraping.sources.bcCoronersReport import read_tables
+    tables = {}
+    for (title, grain), frame in read_tables(path).items():
+        if grain not in ("year", "month"):
+            continue
+        cells = {}
+        for row in frame.itertuples(index=False):
+            label = str(row[0]).replace("\xa0", " ").strip()
+            for column, value in zip(frame.columns[1:], row[1:]):
+                cells[(label, str(column))] = value
+        tables[f"{title} (by {grain})"] = cells
+    return tables
 
 
 def _coroners_history_compare(active_path, candidate_path):
@@ -264,8 +337,112 @@ def _coroners_history_compare(active_path, candidate_path):
     return history_losses(read_tables(active_path), read_tables(candidate_path))
 
 
-# Contracts for the not-yet-onboarded sources are added in their rollout task (see the plan's
-# per-source checklist); until then contract=None and the page shows "Not onboarded".
+# StatCan population estimates (table 17-10-0005-01) cut down to all ages, all genders, 2007 on:
+# one row per place per year. Verified against output/20260619_20250701_nationalPopulationData.csv
+# and the 2026-09-23 release. StatCan revises the last few years with every release, so only years
+# older than the newest six count as settled.
+_PROVINCES_AND_TERRITORIES = frozenset({
+    "Alberta", "British Columbia", "Canada", "Manitoba", "New Brunswick", "Newfoundland and Labrador",
+    "Northwest Territories", "Nova Scotia", "Nunavut", "Ontario", "Prince Edward Island", "Quebec",
+    "Saskatchewan", "Yukon"})
+POPULATION_CONTRACT = FileContract(ext="csv", sheets={None: SheetContract(
+    required={"REF_DATE": "number", "GEO": "text", "VALUE": "number"},
+    known_values={"GEO": _PROVINCES_AND_TERRITORIES},
+    ignored=frozenset({"DGUID", "Gender", "Age group", "UOM", "UOM_ID", "SCALAR_FACTOR", "SCALAR_ID", "VECTOR",
+                       "COORDINATE", "STATUS", "SYMBOL", "TERMINATED", "DECIMALS"}),
+    min_rows=250,
+    revision=RevisionConfig(period_column="REF_DATE", value_column="VALUE", key_columns=("GEO",), recent_periods=6),
+)})
+
+# Nova Scotia's substance-related fatalities table: one long table at several grains (year, quarter,
+# month; by zone, drug type, manner, sex...). Verified against output/20260619_20260401_nsRatesFatalities.csv
+# and the portal on 2026-12-08. The key below identifies a row uniquely (checked on both files).
+_NS_RATE = "rate_per_100_000_population_annualized_for_quarterly_data"
+NS_FATALITIES_CONTRACT = FileContract(ext="csv", sheets={None: SheetContract(
+    required={"year": "number", "health_zone_of_residence": "text", "quarter": "any", "year_month": "any",
+              "drug_type": "text", "manner_of_death": "any", "sex": "any", "frequency": "number", _NS_RATE: "number",
+              # Not read by the cleaner, but part of what makes a row unique (the revision key below).
+              "month": "any", "living_situation": "any", "place_of_event": "any", "others_present_aware": "any",
+              "opioids_stimulants_other": "any"},
+    ignored=frozenset({"percent"}),
+    known_values={
+        "health_zone_of_residence": frozenset({"Nova Scotia", "Central", "Eastern", "Northern", "Western"}),
+        "manner_of_death": frozenset({"All manners", "Accident", "Suicide"}),
+        "sex": frozenset({"Female", "Male", "Total"}),
+        "quarter": frozenset({"All", "Q1", "Q2", "Q3", "Q4"}),
+        "drug_type": frozenset({
+            "Antidepressant", "Benzodiazepine - nonpharmaceutical", "Benzodiazepine - pharmaceutical", "Cocaine",
+            "Ethanol", "Gabapentinoid", "Hydromorphone", "Methadone", "Methamphetamine",
+            "Nonpharmaceutical drug (any)", "Opioid - nonpharmaceutical", "Opioid - pharmaceutical",
+            "Opioid - total", "Stimulant - other", "Total - all substances",
+            "Total - all substances (plus suspect cases)", "Z drug"}),
+    },
+    min_rows=5000,
+    revision=RevisionConfig(
+        period_column="year", value_column="frequency",
+        key_columns=("health_zone_of_residence", "quarter", "month", "drug_type", "manner_of_death", "sex",
+                     "living_situation", "place_of_event", "others_present_aware", "opioids_stimulants_other"),
+        recent_periods=2),
+)})
+
+# ODPRN's monthly workbook AFTER data_scraping.sources.onODPRN has reshaped it (upload-only: see
+# that module). Every public health unit is required by name because the cleaner emits each column
+# as a map region keyed to ontario.geojson: a renamed unit must stop here with a hint, not vanish
+# from the map. "*" is the source's "not published yet". Verified against output/20260619_20260501_onODPRN.xlsx.
+_ONTARIO_HEALTH_UNITS = (
+    "Algoma Public Health", "Brant County Health Unit", "Chatham-Kent Public Health",
+    "City of Hamilton Public Health Services", "Durham Region Health Department", "Eastern Ontario Health Unit",
+    "Grey Bruce Health Unit", "Haldimand-Norfolk Health Unit",
+    "Haliburton, Kawartha, Pine Ridge District Health Unit", "Halton Region Public Health",
+    "Hastings Prince Edward Public Health", "Huron Perth Health Unit",
+    "Kingston, Frontenac and Lennox & Addington Health Unit", "Lambton Public Health",
+    "Leeds, Grenville & Lanark District Health Unit", "Middlesex-London Health Unit",
+    "Niagara Region Public Health", "North Bay Parry Sound District Health Unit", "Northwestern Health Unit",
+    "Ottawa Public Health", "Peel Public Health", "Peterborough Public Health", "Porcupine Health Unit",
+    "Region of Waterloo Public Health", "Renfrew County and District Health Unit",
+    "Simcoe Muskoka District Health Unit", "Southwestern Public Health", "Sudbury and District Health",
+    "Thunder Bay District Health Unit", "Timiskaming Health Unit", "Toronto Public Health",
+    "Wellington-Dufferin-Guelph Public Health", "Windsor-Essex County Health Unit", "York Region Public Health")
+ODPRN_CONTRACT = FileContract(ext="xlsx", sheets={
+    "Provincial Substance Toxicity": SheetContract(
+        required={"year": "number", "month": "number", "opioid confirmed": "number", "opioid probable": "number",
+                  "stimulant": "number", "other drug": "number"},
+        markers=frozenset({"*"}), min_rows=90),
+    "PHU Confirmed & Probable": SheetContract(
+        required={"date": "number", "All": "number", **{unit: "number" for unit in _ONTARIO_HEALTH_UNITS}},
+        markers=frozenset({"*"}), min_rows=90,
+        revision=RevisionConfig(period_column="date", value_column="All", key_columns=(), recent_periods=12)),
+})
+
+# BCCSU DrugSense results table: one row per sample checked (about 199,000 rows in Dec 2026, and
+# it only grows). The strips are blank when a strip was not used. "Health Authority" and "LSD Strip"
+# joined the site's table in 2026; they are collected but not required, so the file scraped before
+# then (output/20260619_20260614_bcDrugSense.csv) still passes. No revision check: a sample has no key.
+_STRIP_READINGS = frozenset({"Pos", "Neg", "Inv", "Pos, Pos", "Neg, Neg", "Inv, Inv"})
+DRUGSENSE_CONTRACT = FileContract(ext="csv", sheets={None: SheetContract(
+    required={"Visit Date": "date", "Expected Drug": "text", "Category": "text", "Colour": "any", "Texture": "any",
+              "Fentanyl Strip": "any", "Benzo Strip": "any", "Medetomidine Strip": "any", "Spectrometer": "any"},
+    known_values={
+        "Category": frozenset({"Opioid", "Psychedelic", "Stimulant", "Unknown", "Depressant", "Other", "Polysubstance"}),
+        "Fentanyl Strip": _STRIP_READINGS, "Benzo Strip": _STRIP_READINGS, "Medetomidine Strip": _STRIP_READINGS,
+    },
+    ignored=frozenset({"Health Authority", "LSD Strip"}),
+    min_rows=150000,
+)})
+
+
+# Saskatchewan Coroners' report: a workbook of tables keyed by TITLE (a title cell, a heading row,
+# then rows), so it is checked by title through the scraper's own test, like BC Coroners. Because
+# the contract is `custom`, tier 2 is hash + data-until only.
+def _sk_validate(path):
+    from data_scraping.sources.skPubCentre import validate
+    validate(path)
+
+
+def _sk_cells(path):
+    from data_scraping.sources.skPubCentre import cells
+    return cells(path)
+
 SOURCES = {spec.key: spec for spec in (
     SourceSpec("nationalHealthInfobase", "Health Infobase (national)", "v1",
                "Health Infobase - Health data in Canada", 92,
@@ -275,22 +452,36 @@ SOURCES = {spec.key: spec for spec in (
     # into rate calculations), so there's no real name to scope a Data Owner grant to. Site admins
     # still see it regardless.
     SourceSpec("nationalPopulationData", "StatCan population estimates", "v1",
-               "Statistics Canada population estimates", 366),
+               "Statistics Canada population estimates", 366, time_limit=600,
+               scrape="data_scraping.sources.nationalPopulationData:scrape",
+               contract=POPULATION_CONTRACT),
     SourceSpec("nsRatesFatalities", "Nova Scotia fatalities", "v1",
-               "Nova Scotia Numbers and Rates of Substance-Related Fatalities", 92),
-    SourceSpec("onODPRN", "Ontario ODPRN", "v1", "Ontario Drug Policy Research Network (ODPRN)", 31),
-    SourceSpec("bcDrugSense", "BC DrugSense", "v1", "British Columbia Centre for Substance Use (BCCSU)", 14),
-    SourceSpec("skPubCentre", "Saskatchewan Coroners", "v1", "Saskatchewan Coroners Service", 92),
+               "Nova Scotia Numbers and Rates of Substance-Related Fatalities", 92, time_limit=300,
+               scrape="data_scraping.sources.nsRatesFatalities:scrape",
+               contract=NS_FATALITIES_CONTRACT),
+    # Upload-only: odprn.ca turns automated browsers away (see data_scraping/sources/onODPRN.py,
+    # which reshapes a workbook downloaded by hand into the file this contract describes).
+    SourceSpec("onODPRN", "Ontario ODPRN", "v1", "Ontario Drug Policy Research Network (ODPRN)", 31,
+               contract=ODPRN_CONTRACT),
+    # The table only grows (the source also back-fills older visits), so a 2% row drop is held.
+    SourceSpec("bcDrugSense", "BC DrugSense", "v1", "British Columbia Centre for Substance Use (BCCSU)", 14,
+               scrape="data_scraping.sources.bcDrugSense:scrape",
+               contract=DRUGSENSE_CONTRACT, thresholds=Thresholds(row_drop_pct=2.0)),
+    SourceSpec("skPubCentre", "Saskatchewan Coroners", "v1", "Saskatchewan Coroners Service", 92, time_limit=300,
+               scrape="data_scraping.sources.skPubCentre:scrape",
+               contract=FileContract(ext="xlsx", custom=_sk_validate, cells=_sk_cells)),
     SourceSpec("bcCoronersReport", "BC Coroners", "v1", "BC Coroners Service", 31, time_limit=1800,
                scrape="data_scraping.sources.bcCoronersReport:scrape",
-               contract=FileContract(ext="xlsx", custom=_coroners_validate, compare=_coroners_history_compare)),
+               contract=FileContract(ext="xlsx", custom=_coroners_validate, compare=_coroners_history_compare,
+                                     cells=_coroners_cells)),
     SourceSpec("drugChecking", "Drug checking (harmonized)", "v1",
                "Pan-Canadian Drug Checking Data Harmonization", 92, contract=DRUGCHECK_CONTRACT),
     SourceSpec("nationalDAS", "Health Canada DAS", "das",
                "Health Canada Drug Analysis Service", 31, time_limit=1800,
-               contract=FileContract(ext="xlsx", custom=_das_validate)),
-    # The two Ottawa sources are collected ahead of their cleaner: no TARGET_SOURCES entry reads them
-    # yet, so publishing one only marks the file as the current version (orchestrator._rebuild_v1).
+               contract=FileContract(ext="xlsx", custom=_das_validate, history=_das_validate_history)),
+    # The Ottawa sources. Three of them feed the municipal report (generate_visuals TARGET_SOURCES
+    # "ottawa"); the police calls are collected ahead of being shown, so publishing that one only
+    # marks the file as the current version (orchestrator._rebuild_v1).
     # Weekly history only grows, hence the tight row-drop limit; 10 days = a weekly cycle + slack.
     SourceSpec("onOttawaPublicHealth", "Ottawa Public Health (ED visits + deaths)", "v1",
                "Ottawa Public Health", 10, time_limit=300,
@@ -313,6 +504,26 @@ SOURCES = {spec.key: spec for spec in (
                "Ottawa Paramedic Service", 10, time_limit=300,
                scrape="data_scraping.sources.onOttawaParamedic:scrape",
                contract=OTTAWA_PARAMEDIC_CONTRACT, thresholds=Thresholds(row_drop_pct=1.0)),
+    # The Winnipeg sources, both read by the municipal report (generate_visuals TARGET_SOURCES
+    # "winnipeg"). The paramedic tables are updated daily and only grow, hence the tight row-drop
+    # limit and the short cycle.
+    SourceSpec("mbWinnipegOpenData", "Winnipeg paramedic substance use and naloxone", "v1",
+               "Winnipeg Fire Paramedic Service", 4, time_limit=600,
+               scrape="data_scraping.sources.mbWinnipegOpenData:scrape",
+               contract=WINNIPEG_OPEN_DATA_CONTRACT, thresholds=Thresholds(row_drop_pct=1.0)),
+    # Every chart of Alberta's public dashboard (a SAS Visual Analytics report read over plain HTTP,
+    # scraping_utilities/sasva.py). Collected ahead of a cleaner: no target reads it, so a publish
+    # rebuilds nothing. A full pull is a few thousand small requests, one at a time; most nights
+    # end after a short look at the tables' load dates.
+    SourceSpec("abSubstanceSurveillance", "Alberta substance use surveillance system", "v1",
+               "Government of Alberta", 45, time_limit=3600,
+               scrape="data_scraping.sources.abSubstanceSurveillance:scrape",
+               contract=ALBERTA_CONTRACT),
+    # Updated in the middle of each quarter, so most nightly runs read the page and stop.
+    SourceSpec("mbHarmsReport", "Manitoba substance-related harms report", "v1",
+               "Manitoba Health", 120, time_limit=300,
+               scrape="data_scraping.sources.mbHarmsReport:scrape",
+               contract=MANITOBA_REPORT_CONTRACT),
 )}
 
 
@@ -322,6 +533,12 @@ def get_source(key):
 
 def onboarded(spec):
     return spec.contract is not None
+
+
+def takes_history(spec):
+    """Whether Upload offers "history" for this source: a file older than the live version, added
+    without replacing it (today only DAS, whose months accumulate)."""
+    return spec.contract is not None and spec.contract.history is not None
 
 
 def automated_sources():

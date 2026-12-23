@@ -269,11 +269,15 @@ def test_ottawa_sources_are_registered_as_automated(key, module):
     assert registry.resolve_scrape(spec) is module.scrape
 
 
-@pytest.mark.parametrize("key", ["onOttawaPublicHealth", "onOttawaPolice", "onOttawaOpenData", "onOttawaParamedic"])
-def test_ottawa_sources_have_no_rebuild_targets_yet(key):
-    # Collected ahead of their cleaner: publishing must not rebuild anything (orchestrator._rebuild_v1).
-    # When a cleaner starts reading one, add it to TARGET_SOURCES and delete its case here.
-    assert registry.rebuild_targets(registry.get_source(key)) == []
+def test_police_calls_have_no_rebuild_target_yet():
+    # Collected ahead of being shown: publishing must not rebuild anything (orchestrator._rebuild_v1).
+    # When a cleaner starts reading it, add it to TARGET_SOURCES and delete this test.
+    assert registry.rebuild_targets(registry.get_source("onOttawaPolice")) == []
+
+
+@pytest.mark.parametrize("key", ["onOttawaPublicHealth", "onOttawaOpenData", "onOttawaParamedic"])
+def test_the_shown_ottawa_sources_rebuild_the_municipal_report(key):
+    assert registry.rebuild_targets(registry.get_source(key)) == ["ottawa"]
 
 
 def test_no_source_key_is_contained_in_another():

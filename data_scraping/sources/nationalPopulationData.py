@@ -1,134 +1,111 @@
+# Statistics Canada population estimates, July 1 of each year, by province and territory
+# (table 17-10-0005-01, read through the Web Data Service). The cleaners use it as the denominator
+# for the rates they compute themselves.
+#
+# The file is the source's own CSV cut down to what is read: 2007 on, all ages, all genders -- one
+# row per place per year, every source column kept, cells written exactly as StatCan wrote them.
+# It is rebuilt whole on every new release, because StatCan revises the recent years each time.
+#
+# Change check: one metadata request per run. The table is downloaded only when its release date
+# is later than the version we already hold (`scraped_on` is StatCan's release date).
+#
+# No Selenium: plain HTTP, so this module imports on the web image.
+
 # Python Standard Library Imports
-import json
+import csv
+import datetime
+import io
 import os
-import shutil
 import zipfile
-import pandas
-import sys
-
-import traceback
-
-# External Dependency Imports
-import urllib3
-from alive_progress import alive_bar
 
 # Internal Dependency Imports
-sys.dont_write_bytecode = True
-sys.path.append("data_scraping/scraping_utilities")
-from checkUps import checkup_output
+from data_scraping.context import ScrapeResult
+from data_scraping.scraping_utilities import web
 
-#######################################################################################
-#                                       Notes:                                        #
-#######################################################################################
+KEY = "nationalPopulationData"
+PRODUCT_ID = 17100005
+API = "https://www150.statcan.gc.ca/t1/wds/rest"
+FIRST_YEAR = 2007
+GENDER, AGE_GROUP = "Total - gender", "All ages"
+_NEEDED = ("REF_DATE", "GEO", "Gender", "Age group", "VALUE")
 
-# Function to pull the data used on the New Brunswick Public Safety Crime Dashboard
-def national_population_scrape():
-    # Set up the http client to make requests to the Stat Can API
-    http = urllib3.PoolManager()
 
-    # Pull the metadata to get the date of the last data point
+def release_date(metadata):
+    """The date StatCan last released the table. Raises when the answer has none: a change check
+    that read "unchanged" would skip the source forever."""
     try:
-        metadata = http.request("POST", "https://www150.statcan.gc.ca/t1/wds/rest/getCubeMetadata", body=json.dumps([{"productId": 17100005}]), headers={"Content-Type": "application/json"})
-        end_date_year = json.loads(metadata.data.decode("utf-8"))[0]["object"]["cubeEndDate"].split("-")[0]
-        end_date = int(f"{end_date_year}0701")  # YYYYMMDD format
-    except:
-        print("Error pulling metadata from the Stat Can API. Exiting...")
-        traceback.print_exc()
-        return
-
-    # Check the output directory for the data
-    output_dir, needed_files, existing_files = checkup_output(["nationalPopulationData"])
-    # Check if the existing files are up to  date, exit if they are
-    for file in existing_files:
-        if file.split("_")[1] == end_date and "nationalPopulationData" in file.split("_")[2]:
-            print("Population data is up to date. Exiting...")
-            return
-        
-    # Check existing files to see if there's a CSV that we need to delete
-    if len(existing_files) > 0:
-        for file in existing_files:
-            if "nationalPopulationData" in file.split("_")[2]:
-                existing_file = os.path.join(output_dir, file)
-                previous_year = int(file.split("_")[0][:4])
-                print(f"Found existing file {file} in the output directory. Appending data from {previous_year} onward...")
-                break
-    else:
-        print("No existing file found, generating data from 2007 onward...")
-        previous_year = 2007
-        existing_file = None
-
-    # If the data is not up to date, pull the data
-    try:
-        response = http.request("GET",  "https://www150.statcan.gc.ca/t1/wds/rest/getFullTableDownloadCSV/17100005/en")
-        response = json.loads(response.data.decode("utf-8"))
-        # Download the zip file from the url in the response
-        with http.request('GET', response["object"], preload_content=False) as data_response, open(os.path.join(output_dir, "rawCSV.zip"), 'wb') as out_file:       
-            print("Downloading raw data csv zip file. This may take a while...")
-            shutil.copyfileobj(data_response, out_file)
-    except:
-        print("Error downloading the raw data csv zip file. Exiting...")
-        return
-    # Release the connection stream
-    data_response.release_conn()
-    # Unzip the raw csv, without extracting the metadata
-    print("Extracting the raw data csv file from the downloaded zip file...")
-    with zipfile.ZipFile(os.path.join(output_dir, "rawCSV.zip"), "r") as zip_object:
-        zip_object.extract("17100005.csv", output_dir)
-
-    # Clean out data that is out of scope (date, and non-substance related data)
-    cleaned = [row for row in data_generator(os.path.join(output_dir, f"17100005.csv"), previous_year)]
-    cleaned_dataframe = pandas.DataFrame(cleaned)
-    # Get todays date as YYYYMMDD for the filename
-    today = pandas.Timestamp.now()
-    today = today.strftime("%Y%m%d")
-    # Write the cleaned data to a CSV, or append to the existing csv if it exists
-    if existing_file:
-        cleaned_dataframe.to_csv(existing_file, mode="a", header=False, index=False)
-        os.rename(existing_file, os.path.join(output_dir, f"{today}_{end_date}_nationalPopulationData.csv"))
-    else:
-        cleaned_dataframe.to_csv(os.path.join(output_dir, f"{today}_{end_date}_nationalPopulationData.csv"), index=False)
-
-    # Clean up the zip file and the raw csv
-    print("Cleaning up the raw data files...")
-    os.remove(os.path.join(output_dir, "rawCSV.zip"))
-    os.remove(os.path.join(output_dir, "17100005.csv"))
-    print("Finished extracting and cleaning the population data for canadian provinces and territories!")
+        stamp = metadata[0]["object"]["releaseTime"]
+        return datetime.datetime.fromisoformat(stamp).date()
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise RuntimeError(f"StatCan metadata has no usable release time: {str(metadata)[:200]}")
 
 
-# CSV Generator function to iterate/clean the data at the same time
-def data_generator(file: str, year: int):
-    try:
-        print("Beginning data cleaning...")
-        # Open the CSV with chunks
-        reader = pandas.read_csv(file, chunksize=10000)
-        # Find the first chunk with data from target year
-        for chunk in reader:
-            if chunk.tail(1)["REF_DATE"].values[0] >= year:
-                chunk_with_index = chunk
-                break
-        # Find the first row with data from target year
-        for index, row in chunk_with_index.iterrows():
-            # Find the first row with 
-            if row["REF_DATE"] == year:
-                first_year_row = index
-                break
-        print(f"Row {first_year_row} is the first row with data from {year}. Cleaining data from that row on...")
-        # Open the CSV (still in chunks), skipping to the first row with data from target year
-        reader = pandas.read_csv(file, chunksize=10000, skiprows=range(1, first_year_row))
-        # Iterate over each row, chunk by chunk and yield each row that's relevant
-        chunk_num = 1
-        for chunk in reader:
-            with alive_bar(len(chunk), title=f"Iterating over data chunk {chunk_num}") as bar:
-                for index, row in chunk.iterrows():
-                    if row["Gender"] == "Total - gender" and row["Age group"] == "All ages":
-                        yield row
-                    bar()
-            chunk_num += 1
-    except KeyboardInterrupt:
-        return
-    except Exception as e:
-        print(e)
+def select_rows(lines):
+    """(header, rows) for the rows the cleaners read, from the full table's CSV lines. Cells stay
+    text, exactly as published. Raises when the table no longer has the columns we filter on."""
+    reader = csv.reader(lines)
+    header = next(reader, None) or []
+    header[0] = header[0].lstrip("﻿")
+    missing = [column for column in _NEEDED if column not in header]
+    if missing:
+        raise RuntimeError(f"the population table is missing column(s) {', '.join(missing)} "
+                           f"(it has: {', '.join(header)})")
+    year_at, gender_at, age_at = (header.index(c) for c in ("REF_DATE", "Gender", "Age group"))
+    rows = [row for row in reader
+            if row and row[gender_at] == GENDER and row[age_at] == AGE_GROUP
+            and row[year_at][:4].isdigit() and int(row[year_at][:4]) >= FIRST_YEAR]
+    return header, sorted(rows)   # by year, then place: the same data is always the same bytes
 
-# Test code below
+
+def problems(header, rows):
+    """What would make the file unusable: no rows, a place counted twice in a year, or a year
+    that not every place has."""
+    if not rows:
+        return ["no all-ages, all-genders rows from %d on" % FIRST_YEAR]
+    year_at, geo_at = header.index("REF_DATE"), header.index("GEO")
+    found, seen = [], set()
+    for row in rows:
+        key = (row[year_at], row[geo_at])
+        if key in seen:
+            found.append(f"{row[geo_at]} appears twice in {row[year_at]}")
+        seen.add(key)
+    places = {geo for _, geo in seen}
+    for year in sorted({year for year, _ in seen}):
+        absent = sorted(places - {geo for y, geo in seen if y == year})
+        if absent:
+            found.append(f"{year} has no row for {', '.join(absent)}")
+    return found
+
+
+def scrape(ctx):
+    scraped_on = release_date(web.post_json(f"{API}/getCubeMetadata", [{"productId": PRODUCT_ID}]))
+    if ctx.active and ctx.active.scraped_on and scraped_on <= ctx.active.scraped_on:
+        return ScrapeResult.no_new_data(
+            f"StatCan released the table on {scraped_on}, active version {ctx.active.scraped_on}")
+    link = web.get_json(f"{API}/getFullTableDownloadCSV/{PRODUCT_ID}/en")
+    if link.get("status") != "SUCCESS" or not link.get("object"):
+        raise RuntimeError(f"StatCan did not return a download link: {str(link)[:200]}")
+    archive = zipfile.ZipFile(io.BytesIO(web.get(link["object"])))
+    member = f"{PRODUCT_ID}.csv"
+    if member not in archive.namelist():
+        raise RuntimeError(f"no {member} inside the StatCan download (it has: {', '.join(archive.namelist())})")
+    with archive.open(member) as raw:
+        header, rows = select_rows(io.TextIOWrapper(raw, encoding="utf-8-sig", newline=""))
+    found = problems(header, rows)
+    if found:
+        raise RuntimeError("population table refused: " + "; ".join(found[:10]))
+    # Estimates are for July 1 of the reference year.
+    year_at = header.index("REF_DATE")
+    data_until = datetime.date(max(int(row[year_at][:4]) for row in rows), 7, 1)
+    path = os.path.join(ctx.work_dir, f"{scraped_on:%Y%m%d}_{data_until:%Y%m%d}_{KEY}.csv")
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows(rows)
+    return ScrapeResult.new_data(path, data_until, scraped_on)
+
+
+# Manual run: python -m data_scraping.sources.nationalPopulationData  (writes into ./output)
 if __name__ == "__main__":
-    national_population_scrape()
+    from data_scraping.context import ScrapeContext
+    print(scrape(ScrapeContext(os.path.join(os.getcwd(), "output"), None, None)))

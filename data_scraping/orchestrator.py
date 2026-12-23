@@ -225,17 +225,23 @@ def run_source(key, trigger, user_id=None, *, storage=None, lock=None):
             shutil.rmtree(work_dir, ignore_errors=True)
 
 
-def create_upload_run(key, file_path, original_filename, data_until, user_id, *, storage=None):
+def create_upload_run(key, file_path, original_filename, data_until, user_id, *, history=False, storage=None):
+    """`history`: the file is older than the live version and is to be added to the history (see
+    _decide_history / publish_run). Only for a source whose contract has a history reader."""
     spec = registry.get_source(key)
+    if history and not (registry.takes_history(spec) and spec.kind in HISTORY_REBUILDERS):
+        raise ValueError(f"{key} takes no history uploads")
     store = storage or storage_mod.get_storage()
-    run = ScrapeRun(source_key=key, trigger=ScrapeRun.TRIGGER_UPLOAD, status=ScrapeRun.STATUS_VALIDATING,
+    trigger = ScrapeRun.TRIGGER_HISTORY if history else ScrapeRun.TRIGGER_UPLOAD
+    run = ScrapeRun(source_key=key, trigger=trigger, status=ScrapeRun.STATUS_VALIDATING,
                     triggered_by_user_id=user_id, original_filename=original_filename[:255],
                     data_until=data_until, scraped_on=datetime.date.today(),
                     content_hash=checks.file_hash(file_path), data_source_id=_data_source_id(spec))
     db.session.add(run)
     db.session.flush()
     run.s3_key = _archive(store, run, file_path, "incoming")
-    log_activity(user_id, "scrape_upload", run.id, f"Uploaded {original_filename} for {key} (data until {data_until})")
+    log_activity(user_id, "scrape_upload", run.id,
+                 f"Uploaded {original_filename} for {key}{' as history' if history else ''} (data until {data_until})")
     db.session.commit()
     return run
 
@@ -259,7 +265,8 @@ def process_upload(run_id, *, storage=None):
     work_dir = tempfile.mkdtemp(prefix=f"upload-{run.source_key}-")
     try:
         path = _materialize(store, run.s3_key, work_dir)
-        tier1 = checks.tier1(path, spec.contract)
+        history = run.trigger == ScrapeRun.TRIGGER_HISTORY
+        tier1 = checks.tier1(path, spec.contract, history_until=run.data_until if history else None)
         run.check_results = [r.to_dict() for r in tier1.results if r.level != "notice"]
         run.notices = [r.to_dict() for r in tier1.results if r.level == "notice"] or None
         if not tier1.ok:
@@ -269,6 +276,8 @@ def process_upload(run_id, *, storage=None):
             db.session.commit()
             return run
         db.session.commit()
+        if history:
+            return _decide_history(spec, run, path, store, settings_for(run.source_key))
         return _decide(spec, run, path, work_dir, store, settings_for(run.source_key))   # archives to scrapes/
     except Exception:
         db.session.rollback()
@@ -302,6 +311,8 @@ def _rebuild_v1(spec, run, store):
         for source in gv.sources_for_targets(targets):
             version = run if source == spec.key else active_run(source)
             if version is None or not version.s3_key:
+                if gv.may_be_missing(source, targets):
+                    continue   # its cleaner writes the figures of whichever sources are in
                 raise FileNotFoundError(f"no active version of {source} (needed by {', '.join(targets)})")
             _materialize(store, version.s3_key, work_dir)
         with gv.use_output_dir(work_dir):
@@ -320,7 +331,21 @@ def _rebuild_das(spec, run, store):
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def _rebuild_das_history(spec, run, store):
+    """Add one older workbook to das_*: its own month goes in and nothing a newer file said changes
+    (das_ingest.ingest_das_file, history=True)."""
+    from data_viz.das_ingest import ingest_das_file
+    work_dir = tempfile.mkdtemp(prefix="history-das-")
+    try:
+        path = _materialize(store, run.s3_key, work_dir)
+        ingest_das_file(path, run.scraped_on, run.data_until, commit=True, history=True)
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
 REBUILDERS = {"v1": _rebuild_v1, "das": _rebuild_das}
+# What publishing a HISTORY upload runs instead (a source kind with no entry takes none).
+HISTORY_REBUILDERS = {"das": _rebuild_das_history}
 
 
 _PUBLISHABLE_STATUSES = (ScrapeRun.STATUS_HELD, ScrapeRun.STATUS_RUNNING, ScrapeRun.STATUS_VALIDATING)
@@ -350,17 +375,21 @@ def publish_run(run_id, user_id=None, *, storage=None):
     spec = registry.get_source(run.source_key)
     store = storage or storage_mod.get_storage()
     previous = active_run(run.source_key)
+    # A history upload is published INTO the history: the live version stays the live version.
+    history = run.trigger == ScrapeRun.TRIGGER_HISTORY
     try:
-        if previous is not None and previous.id != run.id:
-            previous.is_active = False
-            db.session.flush()   # partial unique index: clear the old active before setting the new
-        run.is_active = True
+        if not history:
+            if previous is not None and previous.id != run.id:
+                previous.is_active = False
+                db.session.flush()   # partial unique index: clear the old active before setting the new
+            run.is_active = True
         run.status = ScrapeRun.STATUS_PUBLISHED
         run.finished_at = _now()
         if user_id is not None:
             run.decided_by_user_id, run.decided_at = user_id, _now()
-            log_activity(user_id, "scrape_published", run.id, f"Published {run.source_key} (data until {run.data_until})")
-        REBUILDERS[spec.kind](spec, run, store)
+            log_activity(user_id, "scrape_published", run.id,
+                         f"Published {run.source_key}{' history' if history else ''} (data until {run.data_until})")
+        (HISTORY_REBUILDERS if history else REBUILDERS)[spec.kind](spec, run, store)
         settings_for(run.source_key).consecutive_failures = 0
         db.session.commit()
     except Exception:
@@ -379,18 +408,64 @@ def publish_run(run_id, user_id=None, *, storage=None):
     return run
 
 
+def _decide_history(spec, run, path, store, settings):
+    """The tail of a history upload once its layout check has passed. It must be older than the
+    live version (anything else is a normal upload), a file already in the archive is not added
+    twice, and then it is held or published like any other run. No comparison with the live
+    version: an older month is expected to differ from it."""
+    live = active_run(spec.key)
+    if live is None or run.data_until is None or not run.data_until < live.data_until:
+        newest = f"data until {live.data_until}" if live else "there is none yet"
+        run.check_results = (run.check_results or []) + [checks.CheckResult(
+            "history", "fail", f"not older than the live version ({newest}): "
+                               "upload this file as the newest data instead").to_dict()]
+        run.s3_key = _archive(store, run, path, "rejected")
+        run.status = ScrapeRun.STATUS_REJECTED
+        run.finished_at = _now()
+        db.session.commit()
+        return run
+    run.previous_data_until = live.data_until
+    twin = (ScrapeRun.query
+            .filter(ScrapeRun.source_key == spec.key, ScrapeRun.content_hash == run.content_hash, ScrapeRun.id != run.id,
+                    ScrapeRun.status.in_((ScrapeRun.STATUS_PUBLISHED, ScrapeRun.STATUS_HELD)))
+            .order_by(ScrapeRun.id).first())
+    if twin is not None:
+        run.check_results = (run.check_results or []) + [checks.CheckResult(
+            "content", "pass", f"identical to run {twin.id}, which is already {twin.status}").to_dict()]
+        run.status = ScrapeRun.STATUS_NO_NEW_DATA
+        run.finished_at = _now()
+        db.session.commit()
+        return run
+    run.check_results = (run.check_results or []) + [checks.CheckResult(
+        "history", "pass", f"older than the live version ({live.data_until}), which stays live").to_dict()]
+    run.s3_key = _archive(store, run, path, "scrapes")
+    db.session.commit()
+    if not settings.auto_publish:
+        run.status = ScrapeRun.STATUS_HELD
+        run.finished_at = _now()
+        db.session.commit()
+        return run
+    return publish_run(run.id, storage=store)
+
+
 def rollback_candidates(key):
     """Published runs of `key` a site admin may roll back to (newest first): anything that passed its
-    checks and went live, except the currently active one and the rollback log rows themselves."""
+    checks and went live, except the currently active one, the rollback log rows themselves and
+    history uploads (published, but never a live version)."""
     return (ScrapeRun.query
             .filter(ScrapeRun.source_key == key, ScrapeRun.status == ScrapeRun.STATUS_PUBLISHED,
-                    ScrapeRun.trigger != ScrapeRun.TRIGGER_ROLLBACK, ScrapeRun.is_active.is_(False))
+                    ScrapeRun.trigger.notin_((ScrapeRun.TRIGGER_ROLLBACK, ScrapeRun.TRIGGER_HISTORY)),
+                    ScrapeRun.is_active.is_(False))
             .order_by(ScrapeRun.data_until.desc(), ScrapeRun.id.desc()).all())
 
 
 def _replay_das(target, store):
-    """Rebuild das_* from scratch: every published DAS version up to and including `target`, oldest
-    first, in ONE transaction (the Explorer never sees empty tables)."""
+    """Rebuild das_* from scratch: every published DAS version up to and including `target`, in ONE
+    transaction (the Explorer never sees empty tables). The versions that were live go in oldest
+    first; then everything that was added as history (a history upload, or a legacy-layout month)
+    goes in AS history, the way it was published: the current-layout files first, because history
+    only adds the drug codes it is first to list and a legacy list carries no everyday names.
+    The source's dates end on the target's."""
     from data_viz import das_ingest
     chain = (ScrapeRun.query
              .filter(ScrapeRun.source_key == target.source_key, ScrapeRun.status == ScrapeRun.STATUS_PUBLISHED,
@@ -399,10 +474,16 @@ def _replay_das(target, store):
     work_dir = tempfile.mkdtemp(prefix="replay-das-")
     try:
         das_ingest.clear_das_tables()
-        for version in chain:
+        def as_history(run):
+            return run.trigger == ScrapeRun.TRIGGER_HISTORY or das_ingest.legacy_layout(run.data_until)
+
+        for version in sorted(chain, key=lambda run: (as_history(run), das_ingest.legacy_layout(run.data_until),
+                                                      run.data_until, run.id)):
             path = _materialize(store, version.s3_key, work_dir)   # names are unique by their dates
-            das_ingest.ingest_das_file(path, version.scraped_on, version.data_until, commit=False)
+            extra = {"history": True} if as_history(version) else {}
+            das_ingest.ingest_das_file(path, version.scraped_on, version.data_until, commit=False, **extra)
             os.remove(path)
+        das_ingest.stamp_das_source(target.scraped_on, target.data_until)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 

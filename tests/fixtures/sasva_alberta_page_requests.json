@@ -1,0 +1,2061 @@
+[
+{
+"tab": "Unique Recovery Alberta ODP clients",
+"query": "dd37034",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi37038"
+],
+"source_items": [
+"bi37027"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Unique Recovery Alberta ODP clients",
+"query": "dd37041",
+"filters": [
+[
+"bi37027",
+"Alberta"
+]
+],
+"expressions": [
+"eq(${bi37027},'Alberta')"
+],
+"query_items": [
+"bi37048"
+],
+"source_items": [
+"bi37022",
+"bi37027"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Unique Recovery Alberta ODP clients",
+"query": "dd37145",
+"filters": [
+[
+"bi37027",
+"Alberta"
+],
+[
+"bi37022",
+"Total Unique Clients"
+]
+],
+"expressions": [
+"eq(${bi37027},'Alberta')",
+"eq(${bi37022},'Total Unique Clients')"
+],
+"query_items": [
+"bi37149",
+"bi37151",
+"bi37152",
+"bi37153",
+"bi37154"
+],
+"source_items": [
+"bi37022",
+"bi37026",
+"bi37027",
+"bi37028",
+"bi37029"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Unique Recovery Alberta ODP clients",
+"query": "dd37161",
+"filters": [
+[
+"bi37027",
+"Alberta"
+],
+[
+"bi37022",
+"Total Unique Clients"
+]
+],
+"expressions": [
+"eq(${bi37027},'Alberta')",
+"eq(${bi37022},'Total Unique Clients')"
+],
+"query_items": [
+"bi37157",
+"bi37158",
+"bi37156",
+"bi37159",
+"bi37160"
+],
+"source_items": [
+"bi37022",
+"bi37026",
+"bi37027",
+"bi37028",
+"bi37029"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Unique Recovery Alberta ODP clients",
+"query": "dd37174",
+"filters": [
+[
+"bi37027",
+"Alberta"
+],
+[
+"bi37022",
+"Total Unique Clients"
+]
+],
+"expressions": [
+"eq(${bi37027},'Alberta')",
+"eq(${bi37022},'Total Unique Clients')"
+],
+"query_items": [
+"bi37170",
+"bi37171",
+"bi37169",
+"bi37172",
+"bi37173"
+],
+"source_items": [
+"bi37022",
+"bi37026",
+"bi37027",
+"bi37028",
+"bi37029"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Unique Recovery Alberta ODP clients",
+"query": "dd37185",
+"filters": [
+[
+"bi37027",
+"Alberta"
+],
+[
+"bi37022",
+"Total Unique Clients"
+]
+],
+"expressions": [
+"eq(${bi37027},'Alberta')",
+"eq(${bi37022},'Total Unique Clients')"
+],
+"query_items": [
+"bi37181",
+"bi37182",
+"bi37180",
+"bi37183",
+"bi37184"
+],
+"source_items": [
+"bi37022",
+"bi37026",
+"bi37027",
+"bi37028",
+"bi37029"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Unique Recovery Alberta ODP clients",
+"query": "dd37196",
+"filters": [
+[
+"bi37027",
+"Alberta"
+],
+[
+"bi37022",
+"Total Unique Clients"
+]
+],
+"expressions": [
+"eq(${bi37027},'Alberta')",
+"eq(${bi37022},'Total Unique Clients')"
+],
+"query_items": [
+"bi37192",
+"bi37193",
+"bi37191",
+"bi37194",
+"bi37195"
+],
+"source_items": [
+"bi37022",
+"bi37026",
+"bi37027",
+"bi37028",
+"bi37029"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Unique Recovery Alberta ODP clients",
+"query": "dd37207",
+"filters": [
+[
+"bi37027",
+"Alberta"
+],
+[
+"bi37022",
+"Total Unique Clients"
+]
+],
+"expressions": [
+"eq(${bi37027},'Alberta')",
+"eq(${bi37022},'Total Unique Clients')"
+],
+"query_items": [
+"bi37203",
+"bi37204",
+"bi37202",
+"bi37205",
+"bi37206"
+],
+"source_items": [
+"bi37022",
+"bi37026",
+"bi37027",
+"bi37028",
+"bi37029"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Unique Recovery Alberta ODP clients",
+"query": "dd37218",
+"filters": [
+[
+"bi37027",
+"Alberta"
+],
+[
+"bi37022",
+"Total Unique Clients"
+]
+],
+"expressions": [
+"eq(${bi37027},'Alberta')",
+"eq(${bi37022},'Total Unique Clients')"
+],
+"query_items": [
+"bi37214",
+"bi37215",
+"bi37213",
+"bi37216",
+"bi37217"
+],
+"source_items": [
+"bi37022",
+"bi37026",
+"bi37027",
+"bi37028",
+"bi37029"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Unique Recovery Alberta ODP clients",
+"query": "dd41489",
+"filters": [
+[
+"bi37027",
+"Alberta"
+],
+[
+"bi37022",
+"Total Unique Clients"
+]
+],
+"expressions": [
+"eq(${bi37027},'Alberta')",
+"eq(${bi37022},'Total Unique Clients')"
+],
+"query_items": [
+"bi41485",
+"bi41486",
+"bi41484",
+"bi41487",
+"bi41488"
+],
+"source_items": [
+"bi37022",
+"bi37026",
+"bi37027",
+"bi37028",
+"bi37029"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Unique Recovery Alberta ODP clients",
+"query": "dd48015",
+"filters": [
+[
+"bi37027",
+"Alberta"
+],
+[
+"bi37022",
+"Total Unique Clients"
+]
+],
+"expressions": [
+"eq(${bi37027},'Alberta')",
+"eq(${bi37022},'Total Unique Clients')"
+],
+"query_items": [
+"bi48011",
+"bi48012",
+"bi48010",
+"bi48013",
+"bi48014"
+],
+"source_items": [
+"bi37022",
+"bi37026",
+"bi37027",
+"bi37028",
+"bi37029"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Unique Recovery Alberta ODP clients",
+"query": "dd37000",
+"filters": [
+[
+"bi37027",
+"Alberta"
+],
+[
+"bi37022",
+"Total Unique Clients"
+]
+],
+"expressions": [
+"eq(${bi37027},'Alberta')",
+"eq(${bi37022},'Total Unique Clients')"
+],
+"query_items": [
+"bi37223",
+"bi37225",
+"bi37226",
+"bi37519",
+"bi37520"
+],
+"source_items": [
+"bi37022",
+"bi37025",
+"bi37026",
+"bi37027",
+"bi37028",
+"bi37029"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Recovery Alberta ODP sample testing outcomes",
+"query": "dd7463",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi6784"
+],
+"source_items": [
+"bi939"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Recovery Alberta ODP sample testing outcomes",
+"query": "dd6791",
+"filters": [
+[
+"bi939",
+"Buprenorphine screened positive"
+]
+],
+"expressions": [
+"eq(${bi939},'Buprenorphine screened positive')"
+],
+"query_items": [
+"bi6795",
+"bi6797",
+"bi6798",
+"bi6799",
+"bi6800"
+],
+"source_items": [
+"bi938",
+"bi939",
+"bi940",
+"bi942"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Recovery Alberta ODP sample testing outcomes",
+"query": "dd6807",
+"filters": [
+[
+"bi939",
+"Buprenorphine screened positive"
+]
+],
+"expressions": [
+"eq(${bi939},'Buprenorphine screened positive')"
+],
+"query_items": [
+"bi6803",
+"bi6804",
+"bi6802",
+"bi6805",
+"bi6806"
+],
+"source_items": [
+"bi938",
+"bi939",
+"bi940",
+"bi942"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Recovery Alberta ODP sample testing outcomes",
+"query": "dd6820",
+"filters": [
+[
+"bi939",
+"Buprenorphine screened positive"
+]
+],
+"expressions": [
+"eq(${bi939},'Buprenorphine screened positive')"
+],
+"query_items": [
+"bi6816",
+"bi6817",
+"bi6815",
+"bi6818",
+"bi6819"
+],
+"source_items": [
+"bi938",
+"bi939",
+"bi940",
+"bi942"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Recovery Alberta ODP sample testing outcomes",
+"query": "dd11343",
+"filters": [
+[
+"bi939",
+"Buprenorphine screened positive"
+]
+],
+"expressions": [
+"eq(${bi939},'Buprenorphine screened positive')"
+],
+"query_items": [
+"bi11339",
+"bi11340",
+"bi11338",
+"bi11341",
+"bi11342"
+],
+"source_items": [
+"bi938",
+"bi939",
+"bi940",
+"bi942"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Recovery Alberta ODP sample testing outcomes",
+"query": "dd17911",
+"filters": [
+[
+"bi939",
+"Buprenorphine screened positive"
+]
+],
+"expressions": [
+"eq(${bi939},'Buprenorphine screened positive')"
+],
+"query_items": [
+"bi17907",
+"bi17908",
+"bi17906",
+"bi17909",
+"bi17910"
+],
+"source_items": [
+"bi938",
+"bi939",
+"bi940",
+"bi942"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Recovery Alberta ODP sample testing outcomes",
+"query": "dd27180",
+"filters": [
+[
+"bi939",
+"Buprenorphine screened positive"
+]
+],
+"expressions": [
+"eq(${bi939},'Buprenorphine screened positive')"
+],
+"query_items": [
+"bi27176",
+"bi27177",
+"bi27175",
+"bi27178",
+"bi27179"
+],
+"source_items": [
+"bi938",
+"bi939",
+"bi940",
+"bi942"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Recovery Alberta ODP sample testing outcomes",
+"query": "dd39661",
+"filters": [
+[
+"bi939",
+"Buprenorphine screened positive"
+]
+],
+"expressions": [
+"eq(${bi939},'Buprenorphine screened positive')"
+],
+"query_items": [
+"bi39657",
+"bi39658",
+"bi39656",
+"bi39659",
+"bi39660"
+],
+"source_items": [
+"bi938",
+"bi939",
+"bi940",
+"bi942"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Recovery Alberta ODP sample testing outcomes",
+"query": "dd41504",
+"filters": [
+[
+"bi939",
+"Buprenorphine screened positive"
+]
+],
+"expressions": [
+"eq(${bi939},'Buprenorphine screened positive')"
+],
+"query_items": [
+"bi41500",
+"bi41501",
+"bi41499",
+"bi41502",
+"bi41503"
+],
+"source_items": [
+"bi938",
+"bi939",
+"bi940",
+"bi942"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Recovery Alberta ODP sample testing outcomes",
+"query": "dd48030",
+"filters": [
+[
+"bi939",
+"Buprenorphine screened positive"
+]
+],
+"expressions": [
+"eq(${bi939},'Buprenorphine screened positive')"
+],
+"query_items": [
+"bi48026",
+"bi48027",
+"bi48025",
+"bi48028",
+"bi48029"
+],
+"source_items": [
+"bi938",
+"bi939",
+"bi940",
+"bi942"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Recovery Alberta ODP sample testing outcomes",
+"query": "dd9466",
+"filters": [
+[
+"bi939",
+"Buprenorphine screened positive"
+]
+],
+"expressions": [
+"eq(${bi939},'Buprenorphine screened positive')"
+],
+"query_items": [
+"bi6776",
+"bi6774",
+"bi6775",
+"bi6777"
+],
+"source_items": [
+"bi938",
+"bi939",
+"bi940",
+"bi941",
+"bi942"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Acute substance deaths overview",
+"query": "dd48593",
+"filters": [
+[
+"bi8287",
+"Month"
+]
+],
+"expressions": [
+"eq(${bi8287},'Month')"
+],
+"query_items": [
+"bi48661"
+],
+"source_items": [
+"bi8287",
+"bi9675"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Acute substance deaths overview",
+"query": "dd27861",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi27866"
+],
+"source_items": [
+"bi8287"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Acute substance deaths overview",
+"query": "dd8409",
+"filters": [
+[
+"bi8287",
+"Month"
+],
+[
+"bi9675",
+"Alberta"
+],
+[
+"bi8282",
+"Any opioid"
+]
+],
+"expressions": [
+"eq(${bi8287},'Month')",
+"eq(${bi9675},'Alberta')",
+"eq(${bi8282},'Any opioid')"
+],
+"query_items": [
+"bi8413"
+],
+"source_items": [
+"bi8282",
+"bi8287",
+"bi8289",
+"bi9675"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Acute substance deaths overview",
+"query": "dd8418",
+"filters": [
+[
+"bi8287",
+"Month"
+],
+[
+"bi9675",
+"Alberta"
+]
+],
+"expressions": [
+"eq(${bi8287},'Month')",
+"eq(${bi9675},'Alberta')"
+],
+"query_items": [
+"bi8422"
+],
+"source_items": [
+"bi8282",
+"bi8287",
+"bi9675"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Acute substance deaths overview",
+"query": "dd11757",
+"filters": [
+[
+"bi8287",
+"Month"
+],
+[
+"bi9675",
+"Alberta"
+],
+[
+"bi8282",
+"Any opioid"
+],
+[
+"bi8289",
+"Alberta"
+]
+],
+"expressions": [
+"eq(${bi8287},'Month')",
+"eq(${bi9675},'Alberta')",
+"eq(${bi8282},'Any opioid')",
+"eq(${bi8289},'Alberta')"
+],
+"query_items": [
+"bi10224",
+"bi9789",
+"bi8468",
+"bi8467",
+"bi27951"
+],
+"source_items": [
+"bi25423",
+"bi8282",
+"bi8286",
+"bi8287",
+"bi8289",
+"bi9675",
+"bi9784"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Acute substance deaths overview",
+"query": "dd11769",
+"filters": [
+[
+"bi8287",
+"Month"
+],
+[
+"bi9675",
+"Alberta"
+],
+[
+"bi8282",
+"Any opioid"
+],
+[
+"bi8289",
+"Alberta"
+]
+],
+"expressions": [
+"eq(${bi8287},'Month')",
+"eq(${bi9675},'Alberta')",
+"eq(${bi8282},'Any opioid')",
+"eq(${bi8289},'Alberta')"
+],
+"query_items": [
+"bi11766",
+"bi11768",
+"bi11764",
+"bi11776",
+"bi27953"
+],
+"source_items": [
+"bi25423",
+"bi8281",
+"bi8282",
+"bi8287",
+"bi8289",
+"bi9675",
+"bi9784"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Acute substance related deaths by age and sex",
+"query": "dd8577",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi8607"
+],
+"source_items": [
+"bi8595"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Acute substance related deaths by age and sex",
+"query": "dd8585",
+"filters": [
+[
+"bi8595",
+2026.0
+]
+],
+"expressions": [
+"eq(${bi8595},2026)"
+],
+"query_items": [
+"bi8608"
+],
+"source_items": [
+"bi8593",
+"bi8595"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Acute substance related deaths by age and sex",
+"query": "dd8551",
+"filters": [
+[
+"bi8595",
+2026.0
+],
+[
+"bi8593",
+"Any opioid"
+]
+],
+"expressions": [
+"eq(${bi8595},2026)",
+"eq(${bi8593},'Any opioid')"
+],
+"query_items": [
+"bi8598",
+"bi8600"
+],
+"source_items": [
+"bi8591",
+"bi8592",
+"bi8593",
+"bi8595"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Acute substance related deaths by age and sex",
+"query": "dd8557",
+"filters": [
+[
+"bi8595",
+2026.0
+],
+[
+"bi8593",
+"Any opioid"
+]
+],
+"expressions": [
+"eq(${bi8595},2026)",
+"eq(${bi8593},'Any opioid')"
+],
+"query_items": [
+"bi8601",
+"bi8603"
+],
+"source_items": [
+"bi8592",
+"bi8593",
+"bi8594",
+"bi8595"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Acute substance related deaths by age and sex",
+"query": "dd8563",
+"filters": [
+[
+"bi8595",
+2026.0
+],
+[
+"bi8593",
+"Any opioid"
+]
+],
+"expressions": [
+"eq(${bi8595},2026)",
+"eq(${bi8593},'Any opioid')"
+],
+"query_items": [
+"bi8604",
+"bi8605",
+"bi8606",
+"bi8609"
+],
+"source_items": [
+"bi8591",
+"bi8592",
+"bi8593",
+"bi8594",
+"bi8595"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Polysubstance use among acute substance related deaths",
+"query": "dd6613",
+"filters": [
+[
+"bi6325",
+2026.0
+],
+[
+"bi6326",
+"Alberta"
+]
+],
+"expressions": [
+"eq(${bi6325},2026)",
+"eq(${bi6326},'Alberta')"
+],
+"query_items": [
+"bi6617"
+],
+"source_items": [
+"bi6321",
+"bi6325",
+"bi6326"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Polysubstance use among acute substance related deaths",
+"query": "dd6643",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi6647"
+],
+"source_items": [
+"bi6325"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Polysubstance use among acute substance related deaths",
+"query": "dd6648",
+"filters": [
+[
+"bi6325",
+2026.0
+]
+],
+"expressions": [
+"eq(${bi6325},2026)"
+],
+"query_items": [
+"bi6608"
+],
+"source_items": [
+"bi6325",
+"bi6326"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Polysubstance use among acute substance related deaths",
+"query": "dd6591",
+"filters": [
+[
+"bi6325",
+2026.0
+],
+[
+"bi6326",
+"Alberta"
+],
+[
+"bi6321",
+"Any opioid"
+]
+],
+"expressions": [
+"eq(${bi6325},2026)",
+"eq(${bi6326},'Alberta')",
+"eq(${bi6321},'Any opioid')"
+],
+"query_items": [
+"bi6595",
+"bi6597",
+"bi6598",
+"bi6599"
+],
+"source_items": [
+"bi6321",
+"bi6323",
+"bi6324",
+"bi6325",
+"bi6326"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Polysubstance use among acute substance related deaths",
+"query": "dd6636",
+"filters": [
+[
+"bi6325",
+2026.0
+],
+[
+"bi6326",
+"Alberta"
+],
+[
+"bi6321",
+"Any opioid"
+]
+],
+"expressions": [
+"eq(${bi6325},2026)",
+"eq(${bi6326},'Alberta')",
+"eq(${bi6321},'Any opioid')"
+],
+"query_items": [
+"bi6624",
+"bi6626"
+],
+"source_items": [
+"bi6321",
+"bi6322",
+"bi6323",
+"bi6325",
+"bi6326"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Location of opioid deaths",
+"query": "dd13921",
+"filters": [
+[
+"bi13935",
+"Provincial"
+]
+],
+"expressions": [
+"eq(${bi13935},'Provincial')"
+],
+"query_items": [
+"bi13925",
+"bi14044"
+],
+"source_items": [
+"bi13898",
+"bi13899",
+"bi13935"
+],
+"groupings": [
+"gr13937"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Location of opioid deaths",
+"query": "dd13930",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi13938"
+],
+"source_items": [
+"bi13898",
+"bi13935"
+],
+"groupings": [
+"gr13937"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Location of opioid deaths",
+"query": "dd13892",
+"filters": [
+[
+"bi13935",
+"Provincial"
+],
+[
+"bi13899",
+"ALBERTA"
+]
+],
+"expressions": [
+"eq(${bi13935},'Provincial')",
+"eq(${bi13899},'ALBERTA')"
+],
+"query_items": [
+"bi13911",
+"bi13915",
+"bi13916",
+"bi13918",
+"bi14042",
+"bi14043"
+],
+"source_items": [
+"bi13898",
+"bi13899",
+"bi13900",
+"bi13901",
+"bi13903",
+"bi13904",
+"bi13912",
+"bi13917",
+"bi13935"
+],
+"groupings": [
+"gr13914",
+"gr13937"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Medical history - opioid deaths",
+"query": "dd9559",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi9569",
+"bi9570",
+"bi9571",
+"bi9572"
+],
+"source_items": [
+"bi9564",
+"bi9565",
+"bi9566"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Medical history - opioid deaths",
+"query": "dd9578",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi9576",
+"bi9575",
+"bi9574",
+"bi9577"
+],
+"source_items": [
+"bi9564",
+"bi9565",
+"bi9566"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Emergency Department & hospitalizations related to substance use",
+"query": "dd1951",
+"filters": [
+[
+"bi442",
+"Opioids"
+]
+],
+"expressions": [
+"eq(${bi442},'Opioids')"
+],
+"query_items": [
+"bi1950"
+],
+"source_items": [
+"bi437",
+"bi442"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Emergency Department & hospitalizations related to substance use",
+"query": "dd1958",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi1957"
+],
+"source_items": [
+"bi442"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Emergency Department & hospitalizations related to substance use",
+"query": "dd6868",
+"filters": [
+[
+"bi442",
+"Opioids"
+],
+[
+"bi437",
+"Count"
+]
+],
+"expressions": [
+"eq(${bi442},'Opioids')",
+"eq(${bi437},'Count')"
+],
+"query_items": [
+"bi2684"
+],
+"source_items": [
+"bi2675",
+"bi437",
+"bi442",
+"bi444"
+],
+"groupings": [
+"gr2677"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Emergency Department & hospitalizations related to substance use",
+"query": "dd1970",
+"filters": [
+[
+"bi442",
+"Opioids"
+],
+[
+"bi437",
+"Count"
+],
+[
+"bi2675",
+"Provincial level"
+]
+],
+"expressions": [
+"eq(${bi442},'Opioids')",
+"eq(${bi437},'Count')",
+"eq(${bi2675},'Provincial level')"
+],
+"query_items": [
+"bi1969"
+],
+"source_items": [
+"bi2675",
+"bi437",
+"bi439",
+"bi442",
+"bi444"
+],
+"groupings": [
+"gr2677"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Emergency Department & hospitalizations related to substance use",
+"query": "dd1981",
+"filters": [
+[
+"bi442",
+"Opioids"
+],
+[
+"bi437",
+"Count"
+],
+[
+"bi2675",
+"Provincial level"
+]
+],
+"expressions": [
+"eq(${bi442},'Opioids')",
+"eq(${bi437},'Count')",
+"eq(${bi2675},'Provincial level')"
+],
+"query_items": [
+"bi1979",
+"bi1977",
+"bi1976",
+"bi1980",
+"bi2450",
+"bi2454"
+],
+"source_items": [
+"bi2448",
+"bi2451",
+"bi2675",
+"bi436",
+"bi437",
+"bi440",
+"bi442",
+"bi443",
+"bi444"
+],
+"groupings": [
+"gr2453",
+"gr2677"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Emergency Department & hospitalizations related to substance use",
+"query": "dd1991",
+"filters": [
+[
+"bi442",
+"Opioids"
+],
+[
+"bi437",
+"Count"
+],
+[
+"bi2675",
+"Provincial level"
+]
+],
+"expressions": [
+"eq(${bi442},'Opioids')",
+"eq(${bi437},'Count')",
+"eq(${bi2675},'Provincial level')"
+],
+"query_items": [
+"bi1989",
+"bi1987",
+"bi1988",
+"bi1986",
+"bi1990",
+"bi2455"
+],
+"source_items": [
+"bi2448",
+"bi2451",
+"bi2675",
+"bi436",
+"bi437",
+"bi440",
+"bi442",
+"bi443",
+"bi444"
+],
+"groupings": [
+"gr2453",
+"gr2677"
+],
+"custom_sorts": 22
+},
+{
+"tab": "EMS responses to opioid related events",
+"query": "dd12535",
+"filters": [
+[
+"bi12782",
+"Provincial"
+]
+],
+"expressions": [
+"eq(${bi12782},'Provincial')"
+],
+"query_items": [
+"bi12539"
+],
+"source_items": [
+"bi12523",
+"bi12782"
+],
+"groupings": [
+"gr12784"
+],
+"custom_sorts": 22
+},
+{
+"tab": "EMS responses to opioid related events",
+"query": "dd12775",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi12780"
+],
+"source_items": [
+"bi12526"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "EMS responses to opioid related events",
+"query": "dd12787",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi12792"
+],
+"source_items": [
+"bi12523",
+"bi12782"
+],
+"groupings": [
+"gr12784"
+],
+"custom_sorts": 22
+},
+{
+"tab": "EMS responses to opioid related events",
+"query": "dd12756",
+"filters": [
+[
+"bi12782",
+"Provincial"
+]
+],
+"expressions": [
+"eq(${bi12782},'Provincial')"
+],
+"query_items": [
+"bi12531",
+"bi12764",
+"bi12766",
+"bi12769"
+],
+"source_items": [
+"bi12522",
+"bi12523",
+"bi12524",
+"bi12526",
+"bi12782"
+],
+"groupings": [
+"gr12784"
+],
+"custom_sorts": 22
+},
+{
+"tab": "EMS responses to opioid related events",
+"query": "dd28079",
+"filters": [
+[
+"bi28111",
+"Provincial"
+]
+],
+"expressions": [
+"eq(${bi28111},'Provincial')"
+],
+"query_items": [
+"bi28084",
+"bi41771"
+],
+"source_items": [
+"bi28053",
+"bi28111"
+],
+"groupings": [
+"gr28113"
+],
+"custom_sorts": 22
+},
+{
+"tab": "EMS responses to opioid related events",
+"query": "dd28116",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi28121",
+"bi41770"
+],
+"source_items": [
+"bi28053",
+"bi28111"
+],
+"groupings": [
+"gr28113"
+],
+"custom_sorts": 22
+},
+{
+"tab": "EMS responses to opioid related events",
+"query": "dd28091",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi28096",
+"bi28098"
+],
+"source_items": [
+"bi28055"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "EMS responses to opioid related events",
+"query": "dd28102",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi28107",
+"bi41769"
+],
+"source_items": [
+"bi28050"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "EMS responses to opioid related events",
+"query": "dd28042",
+"filters": [
+[
+"bi28055",
+"Month"
+],
+[
+"bi28050",
+"Count"
+],
+[
+"bi28111",
+"Provincial"
+]
+],
+"expressions": [
+"eq(${bi28055},'Month')",
+"eq(${bi28050},'Count')",
+"eq(${bi28111},'Provincial')"
+],
+"query_items": [
+"bi28060",
+"bi28063",
+"bi28064",
+"bi28066",
+"bi28067",
+"bi28124"
+],
+"source_items": [
+"bi28049",
+"bi28050",
+"bi28053",
+"bi28055",
+"bi28056",
+"bi28057",
+"bi28111"
+],
+"groupings": [
+"gr28113"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Dispensing -Chronic pain management",
+"query": "dd2824",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi2828"
+],
+"source_items": [
+"bi2800",
+"bi2813"
+],
+"groupings": [
+"gr2815"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Dispensing -Chronic pain management",
+"query": "dd2833",
+"filters": [
+[
+"bi2813",
+"Provincial level"
+],
+[
+"bi2797",
+"Any opioid"
+]
+],
+"expressions": [
+"eq(${bi2813},'Provincial level')",
+"eq(${bi2797},'Any opioid')"
+],
+"query_items": [
+"bi2837"
+],
+"source_items": [
+"bi2795",
+"bi2797",
+"bi2800",
+"bi2813"
+],
+"groupings": [
+"gr2815"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Dispensing -Chronic pain management",
+"query": "dd2840",
+"filters": [
+[
+"bi2813",
+"Provincial level"
+]
+],
+"expressions": [
+"eq(${bi2813},'Provincial level')"
+],
+"query_items": [
+"bi2844"
+],
+"source_items": [
+"bi2797",
+"bi2800",
+"bi2813"
+],
+"groupings": [
+"gr2815"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Dispensing -Chronic pain management",
+"query": "dd2806",
+"filters": [
+[
+"bi2813",
+"Provincial level"
+],
+[
+"bi2797",
+"Any opioid"
+],
+[
+"bi2795",
+"Count"
+]
+],
+"expressions": [
+"eq(${bi2813},'Provincial level')",
+"eq(${bi2797},'Any opioid')",
+"eq(${bi2795},'Count')"
+],
+"query_items": [
+"bi2810",
+"bi2812",
+"bi2816",
+"bi2821"
+],
+"source_items": [
+"bi2794",
+"bi2795",
+"bi2797",
+"bi2798",
+"bi2799",
+"bi2800",
+"bi2813",
+"bi2818"
+],
+"groupings": [
+"gr2815",
+"gr2820"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Dispensing - Opioid dependency therapy",
+"query": "dd2040",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi2039"
+],
+"source_items": [
+"bi1016"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Dispensing - Opioid dependency therapy",
+"query": "dd2702",
+"filters": [
+[
+"bi1016",
+"Count"
+],
+[
+"bi1018",
+"Buprenorphine/naloxone"
+]
+],
+"expressions": [
+"eq(${bi1016},'Count')",
+"eq(${bi1018},'Buprenorphine/naloxone')"
+],
+"query_items": [
+"bi2706"
+],
+"source_items": [
+"bi1016",
+"bi1018",
+"bi1020",
+"bi2695"
+],
+"groupings": [
+"gr2697"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Dispensing - Opioid dependency therapy",
+"query": "dd9473",
+"filters": [
+[
+"bi1016",
+"Count"
+]
+],
+"expressions": [
+"eq(${bi1016},'Count')"
+],
+"query_items": [
+"bi9478"
+],
+"source_items": [
+"bi1016",
+"bi1018"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Dispensing - Opioid dependency therapy",
+"query": "dd2051",
+"filters": [
+[
+"bi1016",
+"Count"
+],
+[
+"bi1018",
+"Buprenorphine/naloxone"
+],
+[
+"bi2695",
+"Provincial level"
+]
+],
+"expressions": [
+"eq(${bi1016},'Count')",
+"eq(${bi1018},'Buprenorphine/naloxone')",
+"eq(${bi2695},'Provincial level')"
+],
+"query_items": [
+"bi2049",
+"bi2048",
+"bi2046",
+"bi2050",
+"bi2408",
+"bi2410"
+],
+"source_items": [
+"bi1015",
+"bi1016",
+"bi1018",
+"bi1019",
+"bi1020",
+"bi2409",
+"bi2695"
+],
+"groupings": [
+"gr2697"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Community Naloxone program",
+"query": "dd2478",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi2482"
+],
+"source_items": [
+"bi1563"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Community Naloxone program",
+"query": "dd2494",
+"filters": [
+[
+"bi1563",
+"Alberta"
+]
+],
+"expressions": [
+"eq(${bi1563},'Alberta')"
+],
+"query_items": [
+"bi2473",
+"bi2169",
+"bi2170",
+"bi2168",
+"bi2179",
+"bi2167"
+],
+"source_items": [
+"bi1559",
+"bi1560",
+"bi1562",
+"bi1563",
+"bi2469",
+"bi2470"
+],
+"groupings": [
+"gr2472"
+],
+"custom_sorts": 22
+},
+{
+"tab": "Community Naloxone program",
+"query": "dd2142",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi2135",
+"bi2141",
+"bi2136",
+"bi2137",
+"bi2138",
+"bi2139",
+"bi2140"
+],
+"source_items": [
+"bi9366",
+"bi9367",
+"bi9368",
+"bi9369",
+"bi9370",
+"bi9371",
+"bi9372"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Supervised consumption services utilization",
+"query": "dd1146",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi1150",
+"bi1152",
+"bi1153",
+"bi1154",
+"bi1177",
+"bi21509"
+],
+"source_items": [
+"bi1138",
+"bi1139",
+"bi1140",
+"bi1141"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Supervised consumption services utilization",
+"query": "dd1243",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi1247",
+"bi1248",
+"bi1249",
+"bi1250",
+"bi21510"
+],
+"source_items": [
+"bi1235",
+"bi1236",
+"bi1237",
+"bi1238"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Supervised consumption services adverse events attended to",
+"query": "dd10618",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi10623"
+],
+"source_items": [
+"bi10317"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Supervised consumption services adverse events attended to",
+"query": "dd1289",
+"filters": [
+[
+"bi10317",
+"Any adverse drug reaction"
+]
+],
+"expressions": [
+"eq(${bi10317},'Any adverse drug reaction')"
+],
+"query_items": [
+"bi1277",
+"bi1279",
+"bi1280",
+"bi1281",
+"bi21511"
+],
+"source_items": [
+"bi10317",
+"bi1262",
+"bi1264",
+"bi1265",
+"bi1266"
+],
+"groupings": [],
+"custom_sorts": 22
+},
+{
+"tab": "Supervised consumption services adverse events attended to",
+"query": "dd1307",
+"filters": [],
+"expressions": [],
+"query_items": [
+"bi1305",
+"bi1306",
+"bi1313",
+"bi1315",
+"bi21512"
+],
+"source_items": [
+"bi1262",
+"bi1264",
+"bi1265",
+"bi1314"
+],
+"groupings": [],
+"custom_sorts": 22
+}
+]

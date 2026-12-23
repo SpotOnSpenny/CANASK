@@ -11,10 +11,14 @@
 #   weekly          week_start (Monday), calls            -- the chart shows a rolling ~52 weeks
 #   monthly         month (YYYY-MM), calls                -- the chart shows May 2024 on
 #   neighbourhoods  period_start, period_end, neighbourhood_id (ONS), neighbourhood_name, calls,
-#                   rate_per_100k                         -- one rolling 12-month window
+#                   rate_per_100k, pulled_on              -- one rolling 12-month window per pull
 # A blank `calls` is a count the dashboard suppresses (under 5); a blank `rate_per_100k` is a rate it
 # suppresses (small counts). The neighbourhood window is read from the chart's title -- the title
 # and the chart's own date filter disagree by a month as of 2026-11, and the title is what readers see.
+# The title has also named the same 12 months two ways ("November 2025 to October 2026", then
+# "October 2025 to November 2026"), so every row carries `pulled_on`: the dashboard's refresh date
+# on which the row's figures were first read as they stand. It is what tells two windows apart, and
+# it moves only when a figure does (see pull_dated).
 #
 # History: all three charts are windows, so every scrape merges onto the live version
 # (ctx.fetch_active): periods only the previous version has are kept, and the fresh value wins where
@@ -61,8 +65,11 @@ SHEETS = {
     "weekly": (("week_start", "calls"), 1),
     "monthly": (("month", "calls"), 1),
     "neighbourhoods": (("period_start", "period_end", "neighbourhood_id", "neighbourhood_name", "calls",
-                        "rate_per_100k"), 3),
+                        "rate_per_100k", "pulled_on"), 3),
 }
+_HOOD_KEY = SHEETS["neighbourhoods"][1]
+_HOOD_FIGURES = len(SHEETS["neighbourhoods"][0]) - 1      # every column before `pulled_on`
+_BEFORE_PULL_DATES = SHEETS["neighbourhoods"][0][:_HOOD_FIGURES]   # the sheet as written until 2026-12-21
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
            "November", "December")
 _WINDOW = re.compile(r"([A-Z][a-z]+) (\d{4}) to ([A-Z][a-z]+) (\d{4})")
@@ -202,9 +209,43 @@ def merge(previous, fresh, key_columns):
     return sorted(merged.values(), key=_sort_key)
 
 
+def pull_dated(previous, fresh, pulled_on):
+    """The fresh neighbourhood rows, each with the date it was pulled. A row whose figures are
+    exactly what the previous version holds keeps the date it already carries: the date then says
+    when a figure was first read as it stands, and a refresh of the dashboard that changes nothing
+    reproduces the file instead of making a new version."""
+    held = {tuple(row[:_HOOD_KEY]): row for row in previous}
+    dated = []
+    for row in fresh:
+        before = held.get(tuple(row[:_HOOD_KEY]))
+        unchanged = before is not None and tuple(before[:_HOOD_FIGURES]) == tuple(row) and before[_HOOD_FIGURES]
+        dated.append((*row, before[_HOOD_FIGURES] if unchanged else pulled_on))
+    return dated
+
+
+def _live_pull_date(ctx):
+    """The live version's own pull date, from its file name (<run>_<pulled>_<until>_<source>), or
+    None. Not `ctx.active.scraped_on`: that can be a later look that found nothing new."""
+    match = re.match(rf"(?:\d+_)?(\d{{8}})_\d{{8}}_{KEY}\.", os.path.basename(ctx.active.s3_key or ""))
+    if not match:
+        return None
+    return datetime.datetime.strptime(match.group(1), "%Y%m%d").date().isoformat()
+
+
+def _with_pull_dates(rows, pulled_on):
+    """Neighbourhood rows of a version written before `pulled_on` existed. Only its newest window
+    can be dated (that version's own pull); when an earlier window was read is not known, and
+    its date stays blank."""
+    if not rows:
+        return []
+    newest = max((row[1], row[0]) for row in rows)
+    return [(*row, pulled_on if (row[1], row[0]) == newest else None) for row in rows]
+
+
 def previous_sheets(ctx):
     """{sheet: rows} of the live version, {} when there is none. A sheet whose columns are not the
-    ones written today is a refusal, not a silent restart of the history."""
+    ones written today is a refusal, not a silent restart of the history (the one exception: the
+    neighbourhood sheet as it was written before it carried pull dates)."""
     if ctx.active is None:
         return {}
     path = os.path.join(ctx.work_dir, f"previous_{KEY}.xlsx")
@@ -218,6 +259,8 @@ def previous_sheets(ctx):
         if name not in found:
             continue
         found_columns, rows = found[name]
+        if name == "neighbourhoods" and tuple(found_columns) == _BEFORE_PULL_DATES:
+            found_columns, rows = columns, _with_pull_dates(rows, _live_pull_date(ctx))
         if tuple(found_columns) != columns:
             raise ValueError(f"Ottawa paramedic calls: the live version's '{name}' sheet has columns "
                              f"{list(found_columns)}, expected {list(columns)}")
@@ -252,7 +295,8 @@ def scrape(ctx):
         ctx.log.warning("%s: %d chart row(s) with no neighbourhood were left out", KEY, unplaced)
 
     previous = previous_sheets(ctx)
-    fresh = {"weekly": weekly, "monthly": monthly, "neighbourhoods": neighbourhoods}
+    fresh = {"weekly": weekly, "monthly": monthly,
+             "neighbourhoods": pull_dated(previous.get("neighbourhoods", []), neighbourhoods, refreshed_on.isoformat())}
     sheets = {name: (columns, merge(previous.get(name, []), fresh[name], key_columns))
               for name, (columns, key_columns) in SHEETS.items()}
 

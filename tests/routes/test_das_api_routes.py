@@ -89,8 +89,9 @@ class TestPivotApi:
     def test_pivot_shape(self, client, das_data):
         payload = client.get(
             "/api/v1/das/id_all/pivot?rows=province&measure=samples").get_json()
-        assert set(payload) == {"rows", "cols", "cells", "measure", "truncated"}
+        assert set(payload) == {"rows", "cols", "cells", "measure", "truncated", "partial"}
         assert sorted(payload["rows"]) == ["BC", "ON"]
+        assert payload["partial"] == {"rows": [], "cols": []}   # a province is not a period
 
     def test_unknown_dim_or_measure_400(self, client, das_data):
         assert client.get("/api/v1/das/id_all/pivot?rows=evil").status_code == 400

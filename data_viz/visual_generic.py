@@ -6,6 +6,11 @@
 # block for the client, which adapts the facts to Plotly in static/js/visualGeneration.js.    #
 ###########################################################################################
 
+from flask import g, has_request_context
+from sqlalchemy import func
+
+from data_viz.completeness import partial_periods
+from data_viz.database import db
 from data_viz.database.models import DataPoints
 from data_viz.visual_query import displayable_visuals, _predicates, _base_block, _value
 
@@ -16,7 +21,7 @@ PROVINCE_GEO_TYPE = "province"
 
 def build_province_generic(province, user=None):
     """Column-driven generic payload: {visual_id: {chart_type, shape, data_types, geo_type,
-    drill_chain, data_source?, visual_options?, facts: [{dt, geo, t, d, d2, v}, ...]}}."""
+    drill_chain, data_source?, visual_options?, partial?, facts: [{dt, geo, t, d, d2, v}, ...]}}."""
     return {visual.name: visual_block(visual) for visual in displayable_visuals(user, province)}
 
 
@@ -33,7 +38,34 @@ def visual_block(visual):
         "key_kind": visual.key_kind,
         "facts": _visual_facts(visual),
     })
+    partial = _partial_periods(visual, block)
+    if partial:
+        block["partial"] = partial
     return block
+
+
+def _source_last_months():
+    """{data source id: newest "YYYY-MM" it has facts for}, for the sources that publish monthly.
+    One grouped query, kept for the rest of the request (a province page builds a dozen blocks)."""
+    if has_request_context() and "source_last_months" in g:
+        return g.source_last_months
+    rows = (db.session.query(DataPoints.data_source_id, func.max(DataPoints.time_frame))
+            .filter(DataPoints.time_frame_type == "month").group_by(DataPoints.data_source_id).all())
+    last = dict(rows)
+    if has_request_context():
+        g.source_last_months = last
+    return last
+
+
+def _partial_periods(visual, block):
+    """The periods of this visual that are not complete yet (see data_viz/completeness.py), as
+    period keys: the ones its facts carry plus the quarters and years that contain them. The client
+    draws them apart on every chart; `data_source.data_until` in the same block says why."""
+    if not block["facts"] or "data_source" not in block:
+        return []
+    return partial_periods({fact["t"] for fact in block["facts"]},
+                           _source_last_months().get(visual.data_source_id),
+                           block["data_source"].get("data_until"))
 
 
 def visual_facets(visual):

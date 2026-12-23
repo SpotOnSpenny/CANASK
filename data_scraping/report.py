@@ -29,8 +29,10 @@ def collect_report(now, hidden=frozenset()):
     runs = [run for run in runs if run.source_key not in hidden]
     ran = [{"source": _label(r.source_key), "trigger": r.trigger, "status": r.status,
             "duration": (r.finished_at - r.started_at) if r.finished_at else None} for r in runs]
+    # `history`: an older file added to the history. The source's dates did not move.
     updated = [{"source": _label(r.source_key), "from": r.previous_data_until, "to": r.data_until,
-                "trigger": r.trigger} for r in runs if r.status == ScrapeRun.STATUS_PUBLISHED]
+                "trigger": r.trigger, "history": r.trigger == ScrapeRun.TRIGGER_HISTORY}
+               for r in runs if r.status == ScrapeRun.STATUS_PUBLISHED]
     issues = [{"source": _label(r.source_key), "status": r.status,
                "checks": [c for c in (r.check_results or []) if c["level"] in ("fail", "warn")],
                "error": (r.error or "").strip().splitlines()[-1:]}
@@ -42,7 +44,9 @@ def collect_report(now, hidden=frozenset()):
         if key in hidden:
             continue
         settings = settings_for(key)
+        # History uploads are left out: an older month going in is not the source being updated.
         last_published = (ScrapeRun.query.filter_by(source_key=key, status=ScrapeRun.STATUS_PUBLISHED)
+                          .filter(ScrapeRun.trigger != ScrapeRun.TRIGGER_HISTORY)
                           .order_by(ScrapeRun.finished_at.desc()).first())
         stale_days = (now - last_published.finished_at).days if last_published and last_published.finished_at else None
         status.append({

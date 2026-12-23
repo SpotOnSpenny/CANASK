@@ -338,6 +338,29 @@ a { text-decoration: none; }
   border-radius: var(--radius-sm);
 }
 
+/* A group inside a rail section (a province and its cities under Municipal Reports). The toggle
+   only opens and closes the group; the smaller, indented links inside are the pages. */
+.nav-group-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; margin: 2px 0; padding: 8px 12px;
+  border: 0; border-radius: var(--radius-sm); background: none;
+  color: var(--c-rail-muted); font: inherit; font-size: 0.85rem; font-weight: 500; text-align: left;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.nav-group-toggle:hover { background: var(--c-rail-hover); color: var(--c-rail-text); }
+.nav-group-toggle:not(.collapsed) { color: var(--c-rail-text); }
+.nav-group-toggle:focus-visible { outline: 2px solid var(--c-accent); outline-offset: -2px; }
+.nav-group-toggle .bi { font-size: 0.7rem; transition: transform 150ms ease; }
+.nav-group-toggle:not(.collapsed) .bi { transform: rotate(180deg); }
+#desktop-nav .nav-group .nav-link { padding: 6px 12px 6px 28px !important; font-size: 0.8rem; }
+/* the phone menu is a centred column: the toggle is centred with its chevron beside the name, and
+   the group's links are set smaller and quieter instead of indented */
+#mobile-nav .nav-group-toggle { justify-content: center; width: auto; margin: 0; padding: 12px 16px; color: var(--c-rail-text); font-size: 0.9rem; }
+#mobile-nav .nav-group { text-align: center; }
+#mobile-nav .nav-group .mobile-nav-link { display: block; padding: 8px 0; font-size: 0.8rem; color: var(--c-rail-muted) !important; }
+#mobile-nav .nav-group .mobile-nav-link.nav-current { color: var(--c-rail-active-text) !important; }
+@media (prefers-reduced-motion: reduce) { .nav-group-toggle, .nav-group-toggle .bi { transition: none; } }
+
 .rail-spacer { flex: 1 1 auto; }
 
 /* Logout sits apart visually (destructive-ish action) */
@@ -456,6 +479,38 @@ a { text-decoration: none; }
   .vis-title { font-size: 1.0625rem; max-width: 100%; padding: 0 0.5rem; }
   #viz-card:has(#back-button:not(.d-none)) .vis-title { padding: 0 2.75rem; }
 }
+/* "2026 is not complete yet ..." under the chart title (setPartialNote in visualGeneration.js). It
+   names the periods a chart draws apart (dotted line to a hollow point, hatched bar, a marked slider
+   step and table column). Part of the card's height budget, like the title: chartAreaHeight() reads it.
+   Wide enough that the sentence takes two lines on a desktop card, not three or four: every line it
+   takes comes off the chart's height. */
+.vis-partial-note {
+  flex: 0 0 auto;
+  max-width: min(100%, 125ch);
+  margin: 0 auto 0.375rem;
+  padding: 0 0.5rem;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--c-muted);
+  text-align: center;
+  text-wrap: balance;
+}
+/* The same periods in the data table: a tag on the column header and muted values down the column
+   (no hatch here: Bootstrap paints a striped row's background over a cell's own). */
+.partial-tag {
+  display: inline-block;
+  padding: 0 0.375rem;
+  border: 1px dashed currentColor;
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--c-muted);
+  white-space: nowrap;
+  vertical-align: 1px;
+}
+.card-body .table .partial-col { color: var(--c-muted); font-style: italic; }
+.card-body .table th.partial-col { font-style: normal; }
 #vis-div { flex: 1 1 auto; min-height: 0; }
 
 /* Visual control bar: the measure / period / view toggles sit in their own strip BELOW the chart
@@ -1596,4 +1651,501 @@ a { text-decoration: none; }
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* ============================== Data Updates ============================ */
+/* /v1/admin/data-updates and its Compare page. Built from the same parts as the other management
+   pages (a card per section, the card-body table styles above, `badge bg-*` pills); these rules
+   only add what those pages do not have: a details row under a run, and the Compare summary. */
+
+/* The line under a card title. The header itself is 600 weight, so say so here. */
+.du-sub { font-weight: 400; font-size: 0.85rem; line-height: 1.5; color: var(--c-muted); max-width: 80ch; margin-top: 2px; }
+
+.du-table th, .du-table td { vertical-align: middle; }
+.card-body .du-table > :not(caption) > * > * { padding: 10px 12px; }
+.card-body .du-table > :not(caption) > * > :first-child { padding-left: 16px; }
+.card-body .du-table > :not(caption) > * > :last-child { padding-right: 16px; }
+/* Row buttons sit at the table's own text size, so a column of them does not outweigh the data. */
+.du-table .btn-sm:not(.invite-action-btn) { padding: 4px 10px; font-size: 0.8rem; }
+#run-filters .form-select { max-width: 260px; }
+.du-flags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+/* A version waiting for someone to publish or discard it: its run in the log, and its source's row.
+   The amber is the "Held for review" pill's; the pill is what says it in words. */
+.card-body .du-table .du-attention > td,
+.card-body .du-table > tbody.du-attention > tr:first-child > td { --bs-table-bg: color-mix(in srgb, var(--c-warning) 13%, var(--c-surface)); }
+.card-body .du-table.table-hover .du-attention:hover > td,
+.card-body .du-table.table-hover > tbody.du-attention > tr:first-child:hover > td { --bs-table-bg-state: color-mix(in srgb, var(--c-warning) 20%, var(--c-surface)); }
+.du-inflight { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; color: var(--c-text-2); }
+
+/* The site switches .table-responsive's scrolling off (it clips dropdown menus). These tables are
+   wider than a phone, so below the desktop layout they scroll sideways again; the row menu is
+   positioned "fixed" (data-bs-popper-config) so it is not clipped by the scroller. */
+@media (max-width: 991.98px) { .du-scroll { overflow-x: auto; } }
+
+/* What the run log is showing, in words, above its table. */
+.du-scope { margin: 0; padding: 8px 16px; font-size: 0.82rem; color: var(--c-muted); border-bottom: 1px solid var(--c-border); }
+.du-scope strong { font-weight: 600; color: var(--c-text); }
+
+/* History on a source row scrolls here; the ring says "this is what just changed" and fades. */
+#run-log-card { scroll-margin-top: 16px; }
+#run-log-card:focus { outline: none; }
+#run-log-card.is-flagged { animation: du-flag 1400ms ease-out 1; }
+@keyframes du-flag {
+  from { box-shadow: 0 0 0 3px rgba(var(--c-accent-rgb), 0.45); }
+  to { box-shadow: 0 0 0 3px rgba(var(--c-accent-rgb), 0); }
+}
+@media (max-width: 991.98px) { #run-log-card { scroll-margin-top: 72px; } }
+@media (prefers-reduced-motion: reduce) {
+  #run-log-card.is-flagged { animation: none; outline: 2px solid var(--c-accent); outline-offset: 2px; }
+}
+
+/* One <tbody> per run (its row + its details row). The details row is a panel, not a data row:
+   tinted, and it does not light up on hover. */
+.du-runs > tbody { border-top: 0; }
+.du-runs > tbody > tr.du-detail > td,
+.du-runs > tbody > tr.du-detail:hover > td { --bs-table-bg-state: var(--c-surface-2); padding: 16px; white-space: normal; }
+.du-detail-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: 24px; text-align: left; }
+.du-detail-title { font-size: 0.85rem; font-weight: 600; color: var(--c-text); margin: 0 0 8px; }
+.du-checks { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
+.du-checks li { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; align-items: baseline; font-size: 0.85rem; line-height: 1.45; color: var(--c-text-2); }
+.du-checks .badge { justify-self: start; }
+.du-error {
+  margin: 0 0 16px; padding: 12px; max-height: 260px; overflow: auto;
+  font-size: 0.78rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+  color: var(--c-text-2); background: var(--c-surface); border: 1px solid var(--c-border); border-radius: var(--radius-sm);
+}
+.du-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0 0 12px; font-size: 0.82rem; }
+.du-facts dt { font-weight: 500; color: var(--c-muted); }
+.du-facts dd { margin: 0; color: var(--c-text-2); }
+.du-detail-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+@media (max-width: 767.98px) { .du-detail-body { grid-template-columns: minmax(0, 1fr); gap: 16px; } }
+
+/* ---- Compare ---- */
+.du-back { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 0.85rem; font-weight: 500; color: var(--c-text-2); text-decoration: none; }
+.du-back:hover { color: var(--c-accent-hover); }
+.du-back:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+.du-versions { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 24px; align-items: start; }
+.du-version-role { font-size: 0.82rem; font-weight: 500; color: var(--c-muted); }
+.du-version-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0; font-size: 1rem; font-weight: 600; color: var(--c-text); }
+.du-version-vs { align-self: center; font-size: 0.82rem; color: var(--c-muted); }
+@media (max-width: 767.98px) { .du-versions { grid-template-columns: minmax(0, 1fr); gap: 12px; } .du-version-vs { align-self: start; } }
+.du-loading { display: flex; align-items: center; gap: 8px; font-size: 0.9rem; color: var(--c-text-2); }
+
+.du-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 24px; margin: 0 0 16px; }
+.du-totals dt { font-size: 0.82rem; font-weight: 500; color: var(--c-muted); }
+.du-totals dd { margin: 0; font-size: 0.9rem; color: var(--c-text-2); font-variant-numeric: tabular-nums; }
+.du-totals dd strong { font-size: 1.1rem; font-weight: 600; color: var(--c-text); }
+.du-explain { max-width: 75ch; margin: 0 0 20px; font-size: 0.88rem; line-height: 1.55; color: var(--c-text-2); }
+
+/* Changes per period: a ranked-by-time list of thin bars. Orange = a settled period (history
+   rewritten, the thing to look at), grey = a recent one; the legend and each row's title say so. */
+.du-bars { list-style: none; margin: 0 0 8px; padding: 0; columns: 3 240px; column-gap: 32px; }
+.du-bars li { display: grid; grid-template-columns: 9.5em minmax(40px, 1fr) 3.5em; gap: 8px; align-items: center; padding: 2px 0; font-size: 0.8rem; font-variant-numeric: tabular-nums; break-inside: avoid; }
+.du-bar-label { color: var(--c-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.du-bar-track { height: 8px; overflow: hidden; background: var(--c-surface-3); border-radius: 4px; }
+.du-bar-fill { display: block; height: 100%; min-width: 2px; background: var(--c-muted); border-radius: 0 4px 4px 0; }
+.du-bars .is-settled .du-bar-fill { background: var(--c-accent); }
+.du-bar-count { text-align: right; color: var(--c-text); }
+.du-legend { margin: 0 0 20px; font-size: 0.78rem; color: var(--c-muted); }
+.du-key { display: inline-block; width: 10px; height: 10px; margin-right: 4px; vertical-align: -1px; border-radius: 2px; background: var(--c-muted); }
+.du-key.is-settled { background: var(--c-accent); }
+
+.du-list-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; background: var(--c-surface-2); border-top: 1px solid var(--c-border); border-bottom: 1px solid var(--c-border); }
+.du-list-head h6 { font-size: 0.92rem; font-weight: 600; }
+.du-changes[data-show="settled"] tr[data-settled="0"],
+.du-changes[data-show="recent"] tr[data-settled="1"] { display: none; }
+.card-body .du-table td.du-row { white-space: normal; min-width: 240px; overflow-wrap: anywhere; }
+/* A first version's "first rows" tables: figures line up, and a wide one scrolls in its own box. */
+.du-preview { font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+.du-page-body > .du-scroll { overflow-x: auto; }
+.du-row-table { margin-top: 2px; font-size: 0.8rem; line-height: 1.4; color: var(--c-muted); }
+
+.du-site-summary { max-width: 80ch; margin: 0 0 16px; font-size: 0.92rem; line-height: 1.55; color: var(--c-text-2); }
+.du-site-summary strong { color: var(--c-text); font-variant-numeric: tabular-nums; }
+.du-pages { border: 1px solid var(--c-border); border-radius: var(--radius-sm); }
+.du-page + .du-page { border-top: 1px solid var(--c-border); }
+.du-page > summary { display: flex; align-items: center; gap: 12px; padding: 10px 16px; font-size: 0.9rem; cursor: pointer; list-style: none; }
+.du-page > summary::-webkit-details-marker { display: none; }
+.du-page > summary::before { content: ""; width: 6px; height: 6px; border-right: 2px solid var(--c-muted); border-bottom: 2px solid var(--c-muted); transform: rotate(-45deg); transition: transform 150ms ease-out; }
+.du-page[open] > summary::before { transform: rotate(45deg); }
+.du-page > summary:hover { background: var(--c-accent-soft); }
+.du-page > summary:focus-visible { outline: 2px solid var(--c-accent); outline-offset: -2px; }
+.du-page:first-child > summary { border-top-left-radius: var(--radius-sm); border-top-right-radius: var(--radius-sm); }
+.du-page-name { font-weight: 600; color: var(--c-text); }
+.du-page-counts { margin-left: auto; color: var(--c-muted); font-variant-numeric: tabular-nums; }
+.du-page-body { padding: 4px 16px 16px; }
+.du-examples { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+
+/* My account > Notifications: the switch column is only as wide as the switch. */
+.notify-table th:first-child, .notify-table td:first-child { width: 1%; white-space: nowrap; }
+
+
+/* =========================== Municipal Reports ============================
+   /v1/municipal (templates/v1/municipal.jinja, static/js/municipal.js): one map of Canada that
+   zooms to a province and then a city, with the city's report beside it. Everything is scoped to
+   the page root (.muni), so its short class names (.tab, .panel, .chart) touch nothing else.
+   Borders give structure; shadow is only for things that float (tooltips).
+
+   One hue per domain: harms red, supply violet, interventions teal. Chosen so the three stay
+   apart for red-green and blue-yellow colour blindness: every pair of shades from two domains is
+   at least 8 apart (OKLab x 100) under simulated protan, deutan and tritan vision, in both themes.
+   Rose, blue and green were not: rose and green came out 2 apart. A measure is a shade of its
+   domain's hue, darkest for the most severe or the main series, and keeps that shade on every tab,
+   the pyramid and the aligned timeline. Do not swap a hue without running that check again. */
+.muni {
+  --c-muted: #586579;            /* a little darker than the site's: most of this page's small print uses it */
+  --c-accent-text: #b45309;      /* orange that passes AA as link text on a white card */
+  --c-land: #d3ddea; --c-land-off: #edf1f6; --c-water: #f8fafc; --c-hood-plain: #d3ddea;
+  /* "what is typical": a neutral band and line, never a series colour */
+  --c-band: rgba(71, 85, 105, 0.14);
+  --d-harm: #9f170b; --d-supply: #7145b6; --d-int: #02707e;
+  --s-deaths: #780300; --s-hosp: #9f170b; --s-ed: #be3a2b; --s-paramedic: #dd5847;
+  --s-das: #7145b6;
+  --s-needles: #02707e; --s-dropbox: #0297aa;
+  /* neighbourhood layers use their domain's hue; the darkest shade is the highest class in both themes */
+  --rh-1: #fee4df; --rh-2: #febfb4; --rh-3: #ef9687; --rh-4: #c06b5d; --rh-5: #85372c;
+  --ri-1: #cdf7ff; --ri-2: #81eafc; --ri-3: #5cc5d7; --ri-4: #2096a7; --ri-5: #015d69;
+  /* compared with what is typical: the mark is warm above, cool below, neutral within */
+  --vs-above: #b06a00; --vs-below: #0b74a8;
+  --shadow-float: 0 1px 2px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.12);
+  --z-sticky: 2; --z-controls: 3; --z-float: 5;
+  height: 100%; min-height: 0;
+  font: 400 14px/1.5 var(--font-sans); color: var(--c-text);
+}
+[data-theme="dark"] .muni {
+  --c-muted: #9aa8bb; --c-accent-text: #fdba74;
+  --c-land: #1b2740; --c-land-off: #141d31; --c-water: #0b1324; --c-hood-plain: #24345a;
+  --c-band: rgba(203, 213, 225, 0.17);
+  --d-harm: #f98b6f; --d-supply: #9f85e5; --d-int: #0ec0d7;
+  --s-deaths: #bb533a; --s-hosp: #d96f54; --s-ed: #f98b6f; --s-paramedic: #ffb6a3;
+  --s-das: #9f85e5;
+  --s-needles: #0ec0d7; --s-dropbox: #0297aa;
+  --rh-1: #feb6a4; --rh-2: #ce826e; --rh-3: #9a513f; --rh-4: #743020; --rh-5: #551303;
+  --ri-1: #75dcee; --ri-2: #3aa9bb; --ri-3: #077785; --ri-4: #00515c; --ri-5: #00353c;
+  --vs-above: #f0b257; --vs-below: #6cc4f2;
+  --shadow-float: 0 2px 12px rgba(0, 0, 0, 0.5);
+}
+.muni *, .muni *::before, .muni *::after { box-sizing: border-box; }
+.muni h1, .muni h2, .muni h3, .muni p { margin: 0; }
+.muni h1, .muni h2, .muni h3 { text-wrap: balance; }
+.muni button, .muni select { font: inherit; color: inherit; }
+.muni button { cursor: pointer; }
+.muni :focus-visible { outline: none; box-shadow: var(--ring); border-radius: 6px; }
+.muni .num { font-variant-numeric: tabular-nums; }
+.muni .muted { color: var(--c-muted); }
+.muni [hidden] { display: none !important; }
+/* ---- stage: reading pane + map ---- */
+.muni .stage { display: flex; gap: 12px; padding: 10px 8px; min-width: 0; min-height: 0; height: 100%; }
+.muni .pane { flex: 1 1 0; min-width: 0; background: var(--c-surface); border: 1px solid var(--c-border); border-radius: var(--radius); overflow: auto; position: relative; }
+.muni .pane-inner { transition: opacity 180ms ease; }
+.muni .pane.swapping .pane-inner { opacity: 0; }
+/* While the page loads the card takes its width at once: the width transition is for moving between
+   the map and a report, and on load it made the map resize for half a second. */
+.muni.booting .mapcard, .muni.booting .pane-inner { transition: none; }
+.muni .mapcard { flex: 0 0 var(--mapw, 62%); min-width: 0; display: flex; flex-direction: column; background: var(--c-surface); border: 1px solid var(--c-border); border-radius: var(--radius); overflow: hidden; transition: flex-basis 560ms cubic-bezier(0.22, 1, 0.36, 1); }
+.muni .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 13px; color: var(--c-muted); }
+.muni .crumbs button { background: none; border: 0; padding: 2px 4px; border-radius: 6px; color: var(--c-accent-text); font-weight: 500; }
+.muni .crumbs button:hover { text-decoration: underline; }
+.muni .crumbs [aria-current] { color: var(--c-text-2); padding: 2px 4px; font-weight: 500; }
+/* index pane (Canada and province depth) */
+.muni .index { padding: 24px; display: flex; flex-direction: column; gap: 20px; }
+.muni .index h1 { font-size: 22px; line-height: 1.2; font-weight: 700; }
+.muni .index .lede { color: var(--c-text-2); max-width: 46ch; }
+.muni .place-group h2 { font-size: 13px; font-weight: 600; color: var(--c-muted); padding-bottom: 6px; border-bottom: 1px solid var(--c-border); }
+.muni .place-list { list-style: none; margin: 0; padding: 0; }
+.muni .place { width: 100%; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 12px 4px; background: none; border: 0; border-bottom: 1px solid var(--c-border); text-align: left; transition: background-color 150ms ease; }
+.muni .place:hover:not([disabled]) { background: var(--c-surface-2); }
+.muni .place strong { font-weight: 600; font-size: 15px; }
+.muni .place span { font-size: 13px; color: var(--c-muted); }
+.muni .place .go { color: var(--c-accent-text); font-weight: 500; white-space: nowrap; }
+.muni .place[disabled] { cursor: default; color: var(--c-muted); }
+.muni .hint { font-size: 13px; color: var(--c-muted); max-width: 46ch; }
+/* report pane (city depth) */
+.muni .report-head { position: sticky; top: 0; z-index: var(--z-sticky); background: var(--c-surface); padding: 20px 24px 0; border-bottom: 1px solid var(--c-border); }
+.muni .report-head h1 { font-size: 26px; line-height: 1.15; font-weight: 700; margin-top: 6px; }
+/* Tabs are drawn as tabs: each one is a filled, outlined shape, and the open one joins the page
+   below it. Plain words in a row did not read as something to press. */
+.muni .tabs { display: flex; gap: 3px; margin: 16px 0 -1px; padding-top: 2px; overflow-x: auto; }
+.muni .tab { display: inline-flex; align-items: center; gap: 7px; background: var(--c-surface-3); border: 1px solid var(--c-border-strong); border-bottom-color: var(--c-border); padding: 8px 9px; font-size: 14px; font-weight: 500; color: var(--c-text-2); white-space: nowrap; border-radius: 8px 8px 0 0; transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease; }
+.muni .tab:hover { color: var(--c-text); background: var(--c-surface-2); border-color: var(--c-muted); border-bottom-color: var(--c-border); }
+.muni .tab:active { background: var(--c-surface); }
+/* the open tab: outlined in the accent on its top and sides (2px: the border plus an inset line),
+   open at the bottom so it runs into the panel */
+.muni .tab[aria-selected="true"] { color: var(--c-text); background: var(--c-surface); border-color: var(--c-accent); border-bottom-color: var(--c-surface); font-weight: 600; box-shadow: inset 0 1px 0 var(--c-accent), inset 1px 0 0 var(--c-accent), inset -1px 0 0 var(--c-accent); cursor: default; }
+.muni .swatch { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+.muni .panel { padding: 20px 24px 40px; display: flex; flex-direction: column; gap: 28px; }
+.muni .panel[hidden] { display: none; }
+.muni .panel h2 { font-size: 16px; font-weight: 600; line-height: 1.3; }
+.muni .panel .sub { color: var(--c-text-2); font-size: 13px; margin-top: 2px; }
+.muni .sec { display: flex; flex-direction: column; gap: 12px; }
+.muni .sec-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.muni .sec-head > div:first-child { flex: 1 1 320px; min-width: 0; }
+.muni .sec-head > .linkbtn { flex: none; }
+.muni .glance { width: 100%; border-collapse: collapse; }
+.muni .glance th { font-size: 12px; font-weight: 500; color: var(--c-muted); text-align: right; padding: 0 8px 8px; border-bottom: 1px solid var(--c-border-strong); white-space: nowrap; }
+.muni .glance th:first-child, .muni .glance td:first-child { text-align: left; padding-left: 0; }
+.muni .glance td { padding: 12px 8px; border-bottom: 1px solid var(--c-border); text-align: right; vertical-align: middle; }
+.muni .glance td:last-child, .muni .glance th:last-child { padding-right: 0; }
+.muni .glance .measure { display: flex; align-items: center; gap: 10px; font-weight: 500; }
+.muni .glance small { display: block; font-weight: 400; color: var(--c-muted); font-size: 12px; white-space: nowrap; }
+.muni .glance td { white-space: nowrap; }
+.muni .glance td:first-child { white-space: normal; min-width: 172px; }
+.muni .glance .latest { font-size: 18px; font-weight: 600; }
+.muni .glance th.left, .muni .glance td.cmp { text-align: left; }
+.muni .glance td.cmp { white-space: normal; min-width: 186px; }
+.muni .glance td.cmp small { white-space: normal; margin: 0 0 0 16px; text-wrap: balance; }
+.muni .glance .measure small { white-space: normal; }
+/* the tools a data tab opens with */
+.muni .tools { display: flex; flex-direction: column; gap: 8px; padding-bottom: 16px; border-bottom: 1px solid var(--c-border); }
+.muni .toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 24px; }
+.muni .tool { display: grid; gap: 4px; }
+.muni .tool-label { font-size: 12px; font-weight: 500; color: var(--c-muted); }
+.muni .explain { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; font-size: 13px; color: var(--c-text-2); min-height: 20px; }
+.muni .key { display: inline-flex; align-items: center; gap: 8px; }
+.muni .key-band { width: 18px; height: 10px; background: var(--c-band); border-radius: 2px; }
+.muni .key-mid { width: 18px; height: 0; border-top: 2px dashed var(--c-text-2); }
+.muni .explain .linkbtn { padding: 0; font-size: 13px; }
+.muni .how { flex-basis: 100%; margin: 2px 0 0; font-size: 13px; color: var(--c-text-2); }
+.muni .sec-head h2 .dot { display: inline-block; margin-right: 8px; vertical-align: 1px; }
+/* how the latest figure compares: plain words behind a small mark (a shape, so never colour
+   alone). A figure outside the usual range is set heavier than one inside it. */
+.muni .vs { display: inline-flex; align-items: flex-start; gap: 8px; font-size: 13px; font-weight: 600; line-height: 20px; color: var(--c-text); }
+.muni .vs-mark { flex: none; margin-top: 6px; fill: var(--c-muted); }
+.muni .vs-above .vs-mark { fill: var(--vs-above); }
+.muni .vs-below .vs-mark { fill: var(--vs-below); }
+.muni .vs-within { font-weight: 500; color: var(--c-text-2); }
+.muni .vs-none { font-weight: 400; color: var(--c-muted); }
+.muni .verdict { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; font-size: 13px; color: var(--c-text-2); }
+.muni .verdict[hidden] { display: none; }
+/* the surveillance pyramid */
+.muni .pyr { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.muni .pyr-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 38%); gap: 24px; align-items: center; }
+.muni .pyr-cell { display: flex; justify-content: center; }
+.muni .pyr-bar { display: block; height: 34px; min-width: 6px; border-radius: 3px; }
+.muni .pyr-text { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 12px; font-size: 13px; color: var(--c-muted); }
+.muni .pyr-text b { font-size: 14px; font-weight: 600; color: var(--c-text); }
+.muni .pyr-text .num { font-size: 16px; font-weight: 600; color: var(--c-text); }
+.muni .pyr-text span { white-space: nowrap; }
+.muni .hint.wide { max-width: none; }
+/* about these data */
+.muni .about { width: 100%; border-collapse: collapse; font-size: 13px; }
+.muni .about th { text-align: left; font-size: 12px; font-weight: 500; color: var(--c-muted); padding: 0 16px 8px 0; border-bottom: 1px solid var(--c-border-strong); white-space: nowrap; }
+.muni .about td { padding: 10px 16px 10px 0; border-bottom: 1px solid var(--c-border); vertical-align: top; color: var(--c-text-2); }
+.muni .about td:first-child { color: var(--c-text); font-weight: 500; min-width: 170px; }
+.muni .about td b { display: block; color: var(--c-text); font-weight: 600; }
+.muni .about td small { display: block; font-size: 12px; color: var(--c-muted); }
+.muni .about .nowrap { white-space: nowrap; }
+.muni .cites { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; font-size: 13px; color: var(--c-text-2); overflow-wrap: anywhere; }
+.muni .srclink { color: var(--c-accent-text); text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; border-radius: 4px; }
+.muni .srclink:hover { text-decoration-thickness: 2px; }
+.muni .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.muni .spark { display: block; margin-left: auto; }
+.muni .tablewrap { overflow-x: auto; }
+.muni .note { background: var(--c-surface-2); border: 1px solid var(--c-border); border-radius: var(--radius-sm); padding: 12px 14px; font-size: 13px; color: var(--c-text-2); }
+.muni .note strong { color: var(--c-text); font-weight: 600; }
+.muni .pending { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--c-border); }
+.muni .pending li { display: grid; grid-template-columns: 190px 1fr; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--c-border); font-size: 13px; color: var(--c-text-2); }
+.muni .pending b { color: var(--c-text); font-weight: 600; }
+.muni .seg { display: inline-flex; border: 1px solid var(--c-border-strong); border-radius: var(--radius-sm); overflow: hidden; }
+.muni .seg button { background: var(--c-surface); border: 0; border-left: 1px solid var(--c-border-strong); padding: 5px 12px; font-size: 13px; color: var(--c-text-2); transition: background-color 150ms ease, color 150ms ease; }
+.muni .seg button:first-child { border-left: 0; }
+.muni .seg button:hover { background: var(--c-surface-2); }
+.muni .seg button:focus-visible { box-shadow: inset 0 0 0 2px var(--c-accent); border-radius: 0; }
+/* the group clips its corners, so the ring sits inside */
+.muni .seg button[aria-pressed="true"] { background: var(--c-surface-3); color: var(--c-text); font-weight: 600; }
+/* charts */
+.muni .chart { display: flex; flex-direction: column; gap: 6px; }
+.muni .chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.muni .chart-title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.muni .chart-sub { font-size: 12px; color: var(--c-muted); }
+.muni .chart-actions { display: flex; align-items: baseline; gap: 10px; flex: none; }
+.muni .chart-foot { font-size: 12px; color: var(--c-muted); }
+.muni .chart-foot b { font-weight: 600; color: var(--c-text-2); }
+.muni .mapbtn[aria-pressed="true"] { color: var(--c-text-2); font-weight: 600; cursor: default; }
+.muni .mapbtn[aria-pressed="true"]:hover { text-decoration: none; }
+.muni .linkbtn { background: none; border: 0; padding: 2px 4px; font-size: 12px; color: var(--c-accent-text); font-weight: 500; white-space: nowrap; }
+.muni .linkbtn:hover { text-decoration: underline; }
+.muni .plot { position: relative; isolation: isolate; }
+.muni .plot svg { display: block; width: 100%; overflow: visible; }
+.muni .plot text { font: 11px var(--font-sans); fill: var(--c-muted); font-variant-numeric: tabular-nums; }
+.muni .plot .endlabel { font-size: 12px; font-weight: 600; fill: var(--c-text); }
+.muni .plot .grid { stroke: var(--c-border); stroke-width: 1; }
+.muni .plot .axis { stroke: var(--c-border-strong); stroke-width: 1; }
+.muni .plot .gridx { stroke: var(--c-border); stroke-width: 1; }
+.muni .plot .gridx.minor { opacity: 0.55; }
+.muni .plot .gridx.year { stroke: var(--c-border-strong); }
+.muni .plot .yearlabel { font-weight: 600; fill: var(--c-text-2); }
+.muni .plot .band { fill: var(--c-band); }
+.muni .plot .midline { fill: none; stroke: var(--c-text-2); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.muni .plot .midtick { stroke: var(--c-text); stroke-width: 1.5; }
+.muni .plot .pendingzone { opacity: 0.8; }
+.muni .plot .pendinglabel { fill: var(--c-muted); paint-order: stroke; stroke: var(--c-surface); stroke-width: 4px; stroke-linejoin: round; }
+.muni .plot .rule { stroke: var(--c-text-2); stroke-width: 1; opacity: 0; }
+.muni .plot .hoverdot { opacity: 0; stroke: var(--c-surface); stroke-width: 2; }
+.muni .plot.hovering .rule, .muni .plot.hovering .hoverdot { opacity: 1; }
+.muni .tip { position: absolute; z-index: var(--z-float); pointer-events: none; background: var(--c-text); color: var(--c-surface); font-size: 12px; line-height: 1.35; padding: 6px 9px; border-radius: 6px; box-shadow: var(--shadow-float); white-space: nowrap; opacity: 0; transition: opacity 120ms ease; }
+.muni .tip.on { opacity: 1; }
+.muni .tip b { font-weight: 600; }
+.muni .tip-typ { opacity: 0.82; }
+.muni .rowgroup { display: flex; align-items: center; gap: 7px; margin-top: 20px; padding-bottom: 4px; border-bottom: 1px solid var(--c-border); font-size: 12px; font-weight: 600; color: var(--c-text-2); }
+.muni .rowgroup:first-child { margin-top: 0; }
+.muni .rows .rowlabel { margin-top: 10px; justify-content: space-between; flex-wrap: wrap; gap: 2px 12px; }
+.muni .rowname { display: inline-flex; align-items: center; gap: 8px; }
+.muni .rowmeta { font-size: 12px; font-weight: 400; color: var(--c-muted); }
+/* The age-and-gender chart: two sets of bars out from the age labels. The two sides are two shades
+   of the harm hue, told apart by side and by the names over them as well as by shade. */
+.muni .bd-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 16px; }
+.muni .bd-tools .linkbtn { margin-left: auto; }
+.muni .bd-pick { display: grid; gap: 4px; font-size: 12px; font-weight: 500; color: var(--c-muted); }
+.muni .bd-pick select { background: var(--c-surface); border: 1px solid var(--c-border-strong); border-radius: var(--radius-sm); padding: 6px 8px; font-size: 13px; font-weight: 400; color: var(--c-text); }
+.muni .bd svg { display: block; width: 100%; }
+.muni .bd-0 { fill: var(--s-paramedic); }
+.muni .bd-1 { fill: var(--s-deaths); }
+.muni .bd-head { font-size: 12px; font-weight: 600; fill: var(--c-text); }
+.muni .bd-age { font-size: 12px; fill: var(--c-text-2); }
+.muni .bd-val { font-size: 11.5px; fill: var(--c-muted); font-variant-numeric: tabular-nums; }
+.muni .datatable { max-height: 260px; overflow: auto; border: 1px solid var(--c-border); border-radius: var(--radius-sm); }
+.muni .datatable table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.muni .datatable th { position: sticky; top: 0; background: var(--c-surface-2); text-align: left; font-weight: 500; color: var(--c-muted); padding: 6px 12px; border-bottom: 1px solid var(--c-border); }
+.muni .datatable td { padding: 5px 12px; border-bottom: 1px solid var(--c-border); }
+.muni .datatable td:last-child, .muni .datatable th:last-child { text-align: right; }
+.muni .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; }
+/* every measure for the date under the pointer: pinned under the tabs so it stays in view on the lowest row */
+.muni .readout { position: sticky; top: var(--head-h, 0px); z-index: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 6px 16px; margin: 0 -24px; padding: 10px 24px; background: var(--c-surface); border-bottom: 1px solid var(--c-border); font-size: 12px; color: var(--c-muted); }
+.muni .readout .when { grid-column: 1 / -1; font-size: 13px; font-weight: 600; color: var(--c-text); }
+.muni .readout .when.idle { font-weight: 400; color: var(--c-muted); }
+.muni .ro-cell { display: grid; gap: 1px; min-width: 0; }
+.muni .ro-label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.muni .ro-val { font-size: 15px; font-weight: 600; color: var(--c-text); min-height: 22px; white-space: nowrap; }
+.muni .ro-val small { font-size: 12px; font-weight: 400; color: var(--c-muted); }
+.muni .rank { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.muni .rank li { display: grid; grid-template-columns: 170px 1fr 92px; gap: 12px; align-items: center; font-size: 13px; }
+.muni .rank .bar { height: 10px; background: var(--c-surface-3); border-radius: 3px; overflow: hidden; }
+.muni .rank .bar i { display: block; height: 100%; background: var(--s-das); border-radius: 3px; }
+.muni .rank .val { text-align: right; color: var(--c-text-2); }
+/* ---- map ---- */
+.muni .map-head { flex: none; display: flex; flex-direction: column; justify-content: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--c-border); min-height: 48px; }
+.muni .map-title { font-weight: 600; font-size: 14px; }
+.muni .layerpick { display: grid; gap: 4px; font-size: 12px; color: var(--c-muted); min-width: 0; }
+.muni .layerpick select { width: 100%; min-width: 0; background: var(--c-surface); border: 1px solid var(--c-border-strong); border-radius: var(--radius-sm); padding: 6px 8px; font-size: 13px; color: var(--c-text); text-overflow: ellipsis; }
+.muni .layerpick[hidden] { display: none; }
+.muni .map-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.muni .mapopts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 20px; font-size: 12px; color: var(--c-text-2); }
+.muni .mopt { display: grid; gap: 4px; min-width: 0; }
+.muni .follow { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--c-text-2); cursor: pointer; }
+.muni .follow input { width: 14px; height: 14px; margin: 0; accent-color: var(--c-accent); }
+.muni #muni-basis .seg button { padding: 3px 10px; font-size: 12px; }
+.muni #muni-period { background: var(--c-surface); border: 1px solid var(--c-border-strong); border-radius: var(--radius-sm); padding: 4px 8px; font-size: 12px; color: var(--c-text); max-width: 100%; }
+.muni .period-fixed { display: grid; font-size: 13px; font-weight: 500; line-height: 1.3; color: var(--c-text); }
+.muni .period-fixed small { font-size: 12px; font-weight: 400; color: var(--c-muted); }
+.muni .mapbox { position: relative; flex: 1 0 250px; min-height: 0; background: var(--c-water); isolation: isolate; overflow: hidden; touch-action: none; }
+.muni .mapbox > svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.muni .prov { fill: var(--c-land-off); stroke: var(--c-border-strong); stroke-width: 1; vector-effect: non-scaling-stroke; transition: fill 150ms ease; }
+.muni .prov.has { fill: var(--c-land); }
+.muni .lvl-canada .prov.has, .muni .lvl-province .prov.has { cursor: pointer; }
+.muni .lvl-canada .prov.has:hover, .muni .lvl-province .prov.has:hover { fill: var(--c-accent-soft); }
+/* outlines drawn above every province (app.js), so a shared border is never hidden by a neighbour */
+.muni .prov-line { fill: none; pointer-events: none; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.muni .prov-line.current { stroke: var(--c-muted); stroke-width: 1.5; }
+.muni .prov-line.hover { stroke: var(--c-accent); stroke-width: 2.5; }
+.muni .lvl-city .prov { pointer-events: none; }
+.muni .hood { stroke: var(--c-surface); stroke-width: 1; vector-effect: non-scaling-stroke; cursor: pointer; }
+/* outlines drawn above every neighbourhood (app.js), so a neighbour never hides part of one */
+.muni .hood-line { fill: none; pointer-events: none; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.muni .hood-line.sel { stroke: var(--c-accent); stroke-width: 3; }
+.muni .hood-line.hover { stroke: var(--c-text); stroke-width: 2; }
+/* No CSS transition on #hoods: its opacity is already set frame by frame from the zoom. A transition
+   on top made the browser draw the whole layer as a low-resolution picture while it ran, so the
+   neighbourhoods were soft for a moment on every arrival. */
+.muni .markers { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.muni .marker { position: absolute; transform: translate(-13px, -50%); pointer-events: auto; display: flex; align-items: center; gap: 8px; background: none; border: 0; padding: 6px; white-space: nowrap; }
+.muni .marker i { width: 14px; height: 14px; border-radius: 50%; background: var(--c-accent); border: 2px solid var(--c-surface); box-shadow: 0 0 0 1px var(--c-accent); flex: none; transition: transform 150ms ease; }
+.muni .marker:hover i { transform: scale(1.25); }
+.muni .marker span { background: var(--c-surface); border: 1px solid var(--c-border-strong); border-radius: 6px; padding: 2px 8px; font-size: 13px; font-weight: 600; color: var(--c-text); }
+.muni .marker.planned { cursor: default; }
+.muni .marker.planned i { background: var(--c-surface); }
+.muni .marker.planned span { font-weight: 500; color: var(--c-muted); }
+.muni .marker.dotonly span { display: none; }
+.muni .marker[hidden] { display: none; }
+.muni .mapctl { position: absolute; right: 12px; bottom: 12px; z-index: var(--z-controls); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.muni .mapctl[hidden] { display: none; }
+.muni .zoombtns { display: flex; flex-direction: column; border: 1px solid var(--c-border-strong); border-radius: var(--radius-sm); overflow: hidden; background: var(--c-surface); }
+.muni .zoombtns button { width: 34px; height: 32px; background: var(--c-surface); border: 0; border-top: 1px solid var(--c-border); font-size: 18px; line-height: 1; color: var(--c-text-2); transition: background-color 150ms ease; }
+.muni .zoombtns button:first-child { border-top: 0; }
+.muni .zoombtns button:hover { background: var(--c-surface-3); }
+.muni .extent button { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; font-size: 12px; }
+.muni .extent svg { flex: none; }
+.muni .legend { display: grid; gap: 6px; font-size: 12px; color: var(--c-text-2); }
+.muni .legend-title b { font-weight: 600; color: var(--c-text); }
+.muni .scale { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; }
+.muni .scale div { display: grid; gap: 3px; text-align: center; font-size: 11px; color: var(--c-muted); font-variant-numeric: tabular-nums; }
+.muni .scale i { display: block; height: 10px; border-radius: 2px; }
+.muni .legend-none { display: flex; align-items: center; gap: 8px; color: var(--c-muted); }
+.muni .sw { width: 16px; height: 10px; border-radius: 2px; flex: none; border: 1px solid var(--c-border-strong); }
+.muni .sw.hatch { background: repeating-linear-gradient(135deg, var(--c-surface-3) 0 3px, var(--c-border-strong) 3px 4px); }
+.muni .plabel { position: absolute; transform: translate(-50%, -50%); font-size: 12px; font-weight: 600; color: var(--c-text-2); pointer-events: none; white-space: nowrap; }
+.muni .plabel[hidden] { display: none; }
+.muni .map-foot { border-top: 1px solid var(--c-border); padding: 12px 14px; font-size: 13px; display: flex; flex-direction: column; gap: 10px; flex: 0 1 auto; min-height: 0; max-height: 56%; overflow-y: auto; }
+.muni .map-foot > * { flex: none; }
+.muni .legend-src { font-size: 12px; color: var(--c-muted); }
+.muni .picked-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.muni .profile { display: grid; grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.5fr); gap: 6px 12px; margin: 6px 0 0; }
+.muni .profile dt { font-size: 12px; color: var(--c-muted); padding-top: 1px; }
+.muni .profile dt.current { color: var(--c-text); font-weight: 600; }
+.muni .profile dd { margin: 0; font-size: 13px; color: var(--c-text-2); }
+.muni .profile dd b { color: var(--c-text); font-weight: 600; }
+.muni .profile dd small { display: block; font-size: 12px; color: var(--c-muted); }
+.muni details.ranked[hidden] { display: none; }
+.muni .map-foot[hidden] { display: none; }
+.muni .picked { min-height: 40px; }
+.muni .picked b { font-weight: 600; }
+.muni .picked .muted { display: block; font-size: 12px; }
+.muni details.ranked summary { cursor: pointer; color: var(--c-accent-text); font-weight: 500; font-size: 13px; width: fit-content; border-radius: 6px; }
+.muni details.ranked ol { margin: 8px 0 0; padding: 0; list-style: none; max-height: 190px; overflow: auto; border: 1px solid var(--c-border); border-radius: var(--radius-sm); }
+.muni details.ranked li button { width: 100%; display: flex; justify-content: space-between; gap: 12px; background: none; border: 0; border-bottom: 1px solid var(--c-border); padding: 6px 10px; text-align: left; font-size: 13px; transition: background-color 150ms ease; }
+.muni details.ranked li:last-child button { border-bottom: 0; }
+.muni details.ranked li button:hover { background: var(--c-surface-2); }
+.muni .maptip { position: absolute; z-index: var(--z-float); pointer-events: none; background: var(--c-text); color: var(--c-surface); font-size: 12px; line-height: 1.35; padding: 6px 9px; border-radius: 6px; box-shadow: var(--shadow-float); max-width: 240px; opacity: 0; transition: opacity 120ms ease; }
+.muni .maptip.on { opacity: 1; }
+.muni .maptip b { display: block; font-weight: 600; }
+/* ---- narrow screens: menu becomes a strip, the map sits above the pane ---- */
+@media (max-width: 1099.98px) {
+  .muni .stage { flex-direction: column-reverse; height: auto; padding: 12px; gap: 12px; }
+  .muni .mapcard { flex: none; transition: none; }
+  .muni .mapbox { flex: none; height: 56vh; min-height: 320px; }
+  .muni .stage[data-level="city"] .mapbox { height: 260px; min-height: 0; }
+  .muni .pane { overflow: visible; }
+  .muni .report-head { position: static; padding: 16px 16px 0; }
+  .muni .panel, .muni .index { padding: 16px; }
+  .muni .pending li { grid-template-columns: 1fr; gap: 2px; }
+  .muni .rank li { grid-template-columns: 120px 1fr 80px; }
+  .muni .pyr-row { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; }
+  .muni .readout { top: 0; margin: 0 -16px; padding: 8px 16px; grid-template-columns: 1fr 1fr; gap: 2px 16px; }
+  .muni .ro-cell { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-height: 20px; }
+  .muni .ro-val { font-size: 13px; min-height: 0; }
+  .muni .ro-val small { display: none; }
+  .muni .map-foot { max-height: none; overflow: visible; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .muni .mapcard, .muni .pane-inner, .muni .tab, .muni .tip, .muni .maptip, .muni .marker i, .muni .seg button { transition: none; }
+}
+/* ---- fitting the page into the site's shell (after the rules above on purpose: same specificity) ---- */
+/* Bootstrap's element defaults this page does not want. */
+.muni dt { font-weight: 400; }
+.muni label { margin: 0; }
+.muni .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* The site's floating theme button sits over the top right corner of the map card: the first line
+   of the card's heading stops short of it and is tall enough that the next line starts below it. */
+.muni .map-top { padding-right: 50px; min-height: 30px; }
+/* Waiting for data, or a failed load: one quiet card in place of the page. */
+.muni .muni-state { margin: 10px 8px; padding: 24px; max-width: 62ch; background: var(--c-surface); border: 1px solid var(--c-border); border-radius: var(--radius); color: var(--c-text-2); }
+.muni .muni-state h1 { font-size: 18px; font-weight: 600; margin-bottom: 6px; }
+/* The site's round feedback button floats over the lower right of the map card, always the same
+   distance from the card's bottom edge, which is where the legend and the selected neighbourhood
+   are. They keep to the left of it, except the colour scale: it is the first thing in the panel,
+   above the button at every window height, and its five labels need the whole width. Not when
+   the page is stacked: the card then scrolls past the button. */
+@media (min-width: 1100px) {
+  .muni .map-foot { padding-right: 82px; }
+  .muni .legend-title, .muni .scale { margin-right: -68px; }
 }

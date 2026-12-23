@@ -29,6 +29,11 @@ def init_celery(app: Flask) -> Celery:
                                 "schedule": crontab(hour=1, minute=0)},
             "nightly-report": {"task": "celery_worker.tasks.data_collection.nightly_report",
                                "schedule": crontab(hour=6, minute=0)},
+            # The "new data is available" emails users opt into per source (My account >
+            # Notifications). After the nightly refresh and the admins' report, so a version
+            # published overnight is in that morning's email.
+            "source-notifications": {"task": "celery_worker.tasks.data_collection.source_notifications",
+                                     "schedule": crontab(hour=7, minute=0)},
             "sweep-stuck-runs": {"task": "celery_worker.tasks.data_collection.sweep_stuck_runs_task",
                                  "schedule": crontab(minute=30)},
         },

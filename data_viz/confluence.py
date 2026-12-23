@@ -17,7 +17,7 @@ from sqlalchemy import func, or_, select
 # Internal Dependency Imports
 from data_viz import db
 from data_viz.database.models import DasDrugCodes, DasSampleDrugs, DasSamples, DataSources
-from data_viz.das_explorer import PIVOT_MAX_COLS_GEO, PIVOT_MAX_ROWS_GEO, query_pivot
+from data_viz.das_explorer import PIVOT_MAX_COLS_GEO, PIVOT_MAX_ROWS_GEO, RECEIVED_LAG_MONTHS, query_pivot
 from data_viz.provinces import PROVINCE_CODES, PROVINCE_LABELS
 from data_viz.visual_definitions import HEATMAP_DATA_TYPES
 from data_viz.visual_generic import visual_block, visual_facets
@@ -40,7 +40,8 @@ ALL_KEY = "all"         # the "no substance selected" pseudo-key: every sample
 ALL_LABEL = "All samples"
 # DAS "returned to client" lags "received" by ~38 days (p95 57), so the last two received-months
 # are still filling in when a monthly file lands. Periods inside this tail are flagged, never hidden.
-CENSOR_MONTHS = 2
+# One number for both pages: the DAS Explorer's pivot marks the same tail (das_explorer.partial_keys).
+CENSOR_MONTHS = RECEIVED_LAG_MONTHS
 DAS_DATASET = "id_all"
 DAS_MEASURE = "samples"
 

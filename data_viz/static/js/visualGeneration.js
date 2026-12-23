@@ -164,15 +164,15 @@ function matchSlug(candidates, raw) {
   return hit == null ? null : hit;
 }
 
-// Province / site picker options for the drug-checking renderers, whose facts carry geo =
-// "Province||Site" (parsed rows with .prov / .site): the distinct provinces, the sites of one
-// province (every site when null) and the two level labels (visual_options.geo_levels).
+// Province picker options for the drug-checking renderers, whose facts carry geo = the province a
+// sample was checked in (parsed rows with .prov): the distinct provinces and the picker's label
+// (visual_options.geo_levels). There is deliberately no narrower level: the facts are added up per
+// province on the server, because a site-level figure can point at the people behind it.
 function geoPickerOptions(parsed, cfg) {
-  const distinctSorted = (fn, pred) => Array.from(new Set(parsed.filter(pred || (() => true)).map(fn).filter(v => v))).sort();
+  const levels = Array.isArray(cfg.geo_levels) ? cfg.geo_levels : [];
   return {
-    provinces: distinctSorted(p => p.prov),
-    sitesFor: prov => distinctSorted(p => p.site, p => prov == null || p.prov === prov),
-    levels: Array.isArray(cfg.geo_levels) && cfg.geo_levels.length === 2 ? cfg.geo_levels : ["Province", "Site/Organization"],
+    provinces: Array.from(new Set(parsed.map(p => p.prov).filter(v => v))).sort(),
+    label: levels[0] || "Province",
   };
 }
 
@@ -333,7 +333,12 @@ function visualExportInfo() {
   const title = (heading && !heading.classList.contains("d-none") && heading.textContent.trim())
     || (own && own.textContent.trim()) || "";
   const place = String(province || "").replace(/-/g, " ").replace(/\b\w/g, c => c.toUpperCase());
-  return { title: title, place: place };
+  // The "not complete yet" sentence goes into the image too: a hatched bar with no explanation is
+  // worse than no hatch once the chart has left the page.
+  const noteEl = document.querySelector("#viz-card .vis-partial-note:not(.d-none)");
+  const info = { title: title, place: place };
+  if (noteEl && noteEl.textContent.trim()) info.note = noteEl.textContent.trim();
+  return info;
 }
 
 // Height left for the Plotly figure inside #viz-card once the heading (and its margin) is placed.
@@ -341,7 +346,9 @@ function chartAreaHeight() {
   const card = $("#viz-card").height();
   const el = document.getElementById("vis-title");
   const heading = el && !el.classList.contains("d-none") ? el.getBoundingClientRect().height + 8 : 0;
-  return Math.max(120, Math.floor(card - heading));
+  const noteEl = document.getElementById("vis-partial-note");
+  const note = noteEl && !noteEl.classList.contains("d-none") ? noteEl.getBoundingClientRect().height + 6 : 0;
+  return Math.max(120, Math.floor(card - heading - note));
 }
 
 // Empty a grain / chart-type toggle group and drop its d-flex (the template ships both hidden). Its
@@ -607,6 +614,7 @@ function renderEmptyVisual(message) {
   if (toggle) toggle.innerHTML = "";
   clearRendererControls();
   setVisualTitle(null);
+  setPartialNote([]);
   setVisControlsVisible(false);
   if (aboutDiv) aboutDiv.innerHTML = "";
   if (stratifiers) stratifiers.innerHTML = "";
@@ -741,6 +749,154 @@ function grainTitle(text, grain) {
     return `${text} (${adjective})`;
 }
 
+// ---- Incomplete periods ----
+// A source is published while its newest period is still filling up (in September, "2026" holds nine
+// months). The province API names those periods per visual (block.partial, worked out in
+// data_viz/completeness.py: the period keys the facts carry plus the quarters and years that contain
+// them) and every renderer draws them apart: a dotted line to a hollow point, a hatched bar, a
+// marked axis label / slider step / table column, and one sentence under the title.
+let currentPartial = new Set();   // the visual being drawn's incomplete period keys (set by masterLoop)
+const PARTIAL_WORD = "incomplete";
+function isPartialPeriod(key) { return key != null && currentPartial.has(String(key)); }
+// The helpers below take the test as their last argument, so the pages with their own list of
+// incomplete periods (DAS Explorer, Confluence) reuse them: partialTest(list) builds one.
+function partialTest(keys) {
+  const set = new Set((keys || []).map(String));
+  return key => key != null && set.has(String(key));
+}
+function partialLabel(key, test = isPartialPeriod) { return test(key) ? `${key} (${PARTIAL_WORD})` : String(key); }
+// "year" | "quarter" | "month" from a period key's own shape (null for anything else).
+function periodGrain(key) {
+  const text = String(key);
+  if (/^\d{4}$/.test(text)) return "year";
+  if (/^\d{4}-Q[1-4]$/.test(text)) return "quarter";
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(text) ? "month" : null;
+}
+// The incomplete periods among the ones a chart shows, in order.
+function partialAmong(periods) {
+  return _sortYears((periods || []).map(String).filter(isPartialPeriod));
+}
+// One sentence for the reader; "" when nothing shown is incomplete.
+function partialNoteText(keys, source) {
+  if (!keys || !keys.length) return "";
+  const names = keys.length > 2 ? `${keys.slice(0, -1).join(", ")} and ${keys[keys.length - 1]}` : keys.join(" and ");
+  const one = keys.length === 1;
+  const until = source && source["data_until"] ? ` (this source has data up until ${source["data_until"]})` : "";
+  return `${names} ${one ? "is" : "are"} not complete yet${until}. ${one ? "It" : "They"} may change as more data for ${one ? "the period" : "those periods"} becomes available, so take care when comparing ${one ? "it" : "them"} with complete periods.`;
+}
+// Fill (or clear) a note element. The page's own note sits under the title (#vis-partial-note) and
+// must be set BEFORE the figure is sized: chartAreaHeight() allows for it, like the title.
+function setPartialNote(keys, source, el) {
+  const note = el || document.getElementById("vis-partial-note");
+  if (!note) return;
+  const text = partialNoteText(keys, source);
+  note.textContent = text;
+  note.classList.toggle("d-none", !text);
+}
+// A note element for the renderers that draw their own header inside #vis-div.
+function partialNoteElement() {
+  const el = document.createElement("p");
+  el.className = "vis-partial-note d-none";
+  el.setAttribute("role", "note");
+  return el;
+}
+// Axis ticks for a period axis that has incomplete periods: the same ticks grainXAxis gives, with
+// "incomplete" written under each incomplete period (so the mark is ON the chart, and in its PNG).
+// Returns {} when nothing is incomplete, leaving the axis exactly as it was.
+function partialXAxis(grain, periods, test = isPartialPeriod) {
+  const all = (periods || []).map(String);
+  if (!all.some(test)) return {};
+  // A run of incomplete periods side by side (the DAS received-months) is labelled once, at its
+  // first period ("2026-06 on"): one two-line label per period would collide with the next.
+  const runStart = (i) => test(all[i]) && !(i > 0 && test(all[i - 1]));
+  const runLong = (i) => i + 1 < all.length && test(all[i + 1]);
+  const text = key => {
+    const i = all.indexOf(key);
+    return test(key) ? `${key}${runLong(i) ? " on" : ""}<br><i>${PARTIAL_WORD}</i>` : key;
+  };
+  if (!grain || grain === "year") {
+    const years = all.filter((key, i) => !test(key) || runStart(i));
+    return { tickmode: "array", tickvals: years.map(Number), ticktext: years.map(text) };
+  }
+  let ticks;
+  if (grain === "month") {
+    ticks = quarterStartTicks(all);
+  } else {
+    // Quarters: Plotly thins a long category axis itself, but an explicit tick list is not thinned,
+    // so do it here, counting back from the newest period so that one always shows.
+    const stride = Math.max(1, Math.ceil(all.length / 12));
+    ticks = all.filter((_, i) => (all.length - 1 - i) % stride === 0);
+  }
+  const shown = new Set(ticks);
+  // A two-line label needs room: a complete period's label gives way when it sits too close to an
+  // incomplete one (one position on a short axis, more as the axis fills up).
+  const reach = Math.max(1, Math.ceil(all.length / 12));
+  all.forEach((key, i) => {
+    if (!test(key)) return;
+    if (runStart(i)) shown.add(key); else shown.delete(key);
+    for (let n = Math.max(0, i - reach); n <= Math.min(all.length - 1, i + reach); n++) {
+      if (!test(all[n])) shown.delete(all[n]);
+    }
+  });
+  const tickvals = all.filter(key => shown.has(key));
+  return { tickmode: "array", tickvals: tickvals, ticktext: tickvals.map(text) };
+}
+// A bar marker with the incomplete periods hatched (their fill replaced by lines in the bar's own
+// colour, so the bar reads as lighter and unfinished). `flags`: one boolean per bar.
+function partialBarMarker(marker, flags) {
+  if (!flags.some(Boolean)) return marker;
+  return Object.assign({}, marker, {
+    pattern: { shape: flags.map(f => (f ? "/" : "")), fillmode: "replace", size: 7, solidity: 0.3 },
+  });
+}
+// Split a line series at its incomplete periods. Returns null when there is nothing to split, else
+// {solid, dotted}: `solid` is y with the incomplete periods blanked; `dotted` is a second trace that
+// runs from the last complete reported point to each incomplete one, dotted, with hollow markers
+// (the starting point has no marker and no hover: the solid trace already shows it).
+function partialLineSplit(x, y, base, test = isPartialPeriod) {
+  const flags = x.map(k => test(k));
+  const first = flags.indexOf(true);
+  if (first < 0 || !y.some((v, i) => flags[i] && v != null)) return null;
+  let anchor = -1;
+  for (let i = first - 1; i >= 0; i--) { if (y[i] != null) { anchor = i; break; } }
+  const idx = (anchor >= 0 ? [anchor] : []).concat(x.map((_, i) => i).filter(i => flags[i]));
+  const symbol = (base.marker && base.marker.symbol) || "circle";
+  return {
+    solid: y.map((v, i) => (flags[i] ? null : v)),
+    dotted: Object.assign({}, base, {
+      x: idx.map(i => x[i]),
+      y: idx.map(i => y[i]),
+      name: `${base.name == null ? "" : base.name + " "}(${PARTIAL_WORD})`,
+      showlegend: false,
+      stackgroup: undefined,
+      connectgaps: false,
+      hoverinfo: idx.map(i => (i === anchor ? "skip" : "all")),
+      line: Object.assign({}, base.line, { dash: "dot" }),
+      marker: Object.assign({}, base.marker, {
+        symbol: /-open/.test(symbol) ? symbol : `${symbol}-open`,   // some series are hollow already
+        size: idx.map(i => (i === anchor ? 0 : 9)),
+        line: { width: 2, color: (base.marker && base.marker.color) || undefined },
+      }),
+    }),
+  };
+}
+// Mark a data table's incomplete period columns (header tag + muted, italic values). Call it on the
+// finished table, before makeSortableTable. A header that is not an incomplete period is left alone.
+function flagPartialColumns(table) {
+  const head = table && table.rows[0];
+  if (!head) return;
+  Array.from(head.cells).forEach((th, col) => {
+    if (!isPartialPeriod(th.textContent.trim())) return;
+    th.title = "Not complete yet";
+    th.appendChild(document.createTextNode(" "));
+    const tag = document.createElement("span");
+    tag.className = "partial-tag";
+    tag.textContent = PARTIAL_WORD;
+    th.appendChild(tag);
+    Array.from(table.rows).forEach(row => { if (row.cells[col]) row.cells[col].classList.add("partial-col"); });
+  });
+}
+
 // Areas a map visual's geojson and its facts disagree on: outlines with no data in any period (drawn
 // blank) and areas with data but no outline (not drawn on the map; legend-only in the Trend view). The
 // province-wide total (e.g. "British Columbia") never has an outline and isn't a mismatch. A geojson /
@@ -854,6 +1010,15 @@ function treemapTimeBuckets(facts, unit) {
         const parts = v.split("-");   // month "YYYY-MM"
         return { value: v, label: (TREEMAP_MONTH_NAMES[parseInt(parts[1], 10) - 1] || parts[1]) + " " + parts[0] };
     });
+}
+
+// The slider readout for a bucket, and the incomplete period a selection is showing ([] when it is
+// complete, "All time", or a season: a month of the year across every year is not a period).
+function bucketReadout(bucket, unit) {
+    return bucket.label + (unit !== "seasonal" && isPartialPeriod(bucket.value) ? ` (${PARTIAL_WORD})` : "");
+}
+function partialBucket(unit, bucket) {
+    return (unit === "year" || unit === "month") && isPartialPeriod(bucket) ? [bucket] : [];
 }
 
 // Aggregate facts into Plotly-treemap arrays for the current selection.
@@ -995,6 +1160,13 @@ function masterLoop(location = null, year = null, category = null) {
   if (!grains.includes(activeGrain)) activeGrain = grains.includes(defaultGrain(block)) ? defaultGrain(block) : (grains.includes("year") || grains.length === 0 ? "year" : grains[0]);
   const gFacts = grains.length ? factsAtGrain(facts, activeGrain) : facts;
   opts["grain"] = activeGrain;
+  // Incomplete periods: the renderers below read currentPartial. The sentence under the title is set
+  // here for the charts with a period axis or slider; the self-contained ones (their own header and
+  // their own time control) write theirs as the selection changes.
+  currentPartial = new Set(block.partial || []);
+  const ownsPartialNote = ["treemap", "grouped_bar", "stacked_bar", "stacked_hbar", "found_substance_lines", "pie", "map"].includes(cfg["type"]);
+  const regionalYear = block.shape === "regional" && year != null ? [String(year)] : null;
+  setPartialNote(ownsPartialNote ? [] : partialAmong(regionalYear || gFacts.filter(f => f.dt !== "additional_rows").map(f => f.t)), source);
   // Chart type: a level-1 geo_series map can also be drawn as per-area trend lines.
   const chartTypes = availableChartTypes(block, cfg);
   if (!chartTypes.includes(activeChartType)) activeChartType = null;
@@ -1297,7 +1469,7 @@ async function createVisualHeatMap(province, visualToGen, geojson, heatByType, m
     let step = {
       method: "restyle",
       args: ["visible", Array(dataSlider.length).fill(false)],
-      label: periods[i],
+      label: partialLabel(periods[i]),   // "2026 (incomplete)": the readout above the slider reads it
     };
     step.args[1][i] = true;
     steps.push(step);
@@ -1355,14 +1527,15 @@ async function createVisualHeatMap(province, visualToGen, geojson, heatByType, m
     // The tip's measure label is spelled out rather than read from the colorbar title: Plotly
     // rewrites a string colorbar title into {text} on gd.data.
     attachGeoHoverTip(visDiv, (point) => (point.location == null ? null
-      : { name: point.location, value: `${measure.hover}: ${point.z}` }));
+      : { name: point.location,
+          value: `${measure.hover}: ${point.z}` + (isPartialPeriod(periods[point.curveNumber]) ? ` (${periods[point.curveNumber]} is ${PARTIAL_WORD})` : "") }));
     // Moving the slider records the period in the address (replaceState: not a step to go Back
     // through), so a copied link opens on the same map. The latest period is the default and is
     // left out. visDiv was purged before this render, so the listener does not stack.
     visDiv.on("plotly_sliderchange", function (event) {
       const index = event.slider.active;
       if (index === steps.length - 1) delete activePeriods[visualToGen];
-      else activePeriods[visualToGen] = steps[index].label;
+      else activePeriods[visualToGen] = periods[index];   // the key, not the step's worded label
       if (!isReplaying) history.replaceState(history.state, "", buildVisualUrl(null, null, null));
     });
     visDiv.on("plotly_click", function (data) {
@@ -1408,6 +1581,7 @@ async function createVisualHeatMap(province, visualToGen, geojson, heatByType, m
       });
     }
   }
+  flagPartialColumns(table);
   makeSortableTable(table);
 
   buildDataTypeToggles(dataTypeToggle, available, dataType, (type) => mapOptions["on-data-type"](type));
@@ -1559,7 +1733,16 @@ async function createVisualLine(province, lineData, currentVisual, dataType, lin
     };
     const legendOnly = (visualOptions["legend-only"] || []).includes(key);
     if (legendOnly) trace.visible = "legendonly";
+    // Incomplete periods leave the solid line: a dotted segment carries on to a hollow point. A
+    // stacked series keeps one trace (a second trace cannot share its stack) and gets hollow markers.
+    const split = trace.stackgroup ? null : partialLineSplit(trace.x, trace.y, trace);
+    if (split) trace.y = split.solid;
+    else if (trace.stackgroup && trace.x.some(isPartialPeriod)) {
+      const shape = trace.marker.symbol;
+      trace.marker.symbol = trace.x.map(t => (isPartialPeriod(t) && !/-open/.test(shape) ? `${shape}-open` : shape));
+    }
     traces.push(trace);
+    if (split) traces.push(split.dotted);
 
     // Dashed "bridge" across interior gaps that are ENTIRELY suppressed: connect the two surrounding
     // reported points with a dashed segment to convey the trend through hidden small counts. A
@@ -1625,7 +1808,8 @@ async function createVisualLine(province, lineData, currentVisual, dataType, lin
             : {
                 clipmax: Number(traces[0]["x"][0]) + 2,
               },
-        ...grainXAxis(visualOptions["grain"], traces[0] && traces[0].x),
+        ...grainXAxis(visualOptions["grain"], traceData["x"]),
+        ...partialXAxis(visualOptions["grain"], traceData["x"]),
         automargin: true,   // rotated/dense tick labels push the axis title down instead of under them
         title: {
           text: nonYearGrain ? GRAIN_LABELS[visualOptions["grain"]] : "Year",
@@ -1688,6 +1872,7 @@ async function createVisualLine(province, lineData, currentVisual, dataType, lin
       });
     }
   }
+  flagPartialColumns(table);
   makeSortableTable(table);
 
   // Toggle only between the data types that actually have data (computed above). A heatmap's Trend view
@@ -1747,15 +1932,15 @@ async function createVisualBar(province, barData, currentVisual, dataType, barSo
       hoverinfo: visualOptions["hover-info"],
       name: key.toSentenceCase(),
       type: "bar",
-      // Clean solid bars with a subtle outline (no eye-straining hatch fill);
-      // the data table below the chart is the non-color alternative.
-      marker: {
+      // Clean solid bars with a subtle outline (no hatch to tell series apart: the data table below
+      // the chart is the non-color alternative). Hatching means one thing here: an incomplete period.
+      marker: partialBarMarker({
         color: color,
         line: {
           width: 1,
           color: canaskMarkerLineColor(),
         },
-      },
+      }, traceData["x"].map(isPartialPeriod)),
     };
     traces.push(trace);
     seriesIndex++;
@@ -1790,6 +1975,7 @@ async function createVisualBar(province, barData, currentVisual, dataType, barSo
         fixedrange: false,
         autorange: true,
         ...grainXAxis(visualOptions["grain"], barData[dataType] && barData[dataType].x),
+        ...partialXAxis(visualOptions["grain"], barData[dataType] && barData[dataType].x),
         automargin: true,   // rotated/dense tick labels push the axis title down instead of under them
         title: {
           text: nonYearGrain ? GRAIN_LABELS[visualOptions["grain"]] : "Year",
@@ -1837,6 +2023,7 @@ async function createVisualBar(province, barData, currentVisual, dataType, barSo
       });
     }
   }
+  flagPartialColumns(table);
   makeSortableTable(table);
 
   // Toggle only between the data types that actually have data (computed above).
@@ -2044,6 +2231,8 @@ async function createVisualTreemap(province, block, currentVisual, source) {
   titleEl.className = "treemap-title";
   titleEl.innerText = cfg.title || "";
   headerEl.appendChild(titleEl);
+  const partialEl = partialNoteElement();
+  headerEl.appendChild(partialEl);
   const chartDiv = document.createElement("div");
   chartDiv.className = "treemap-chart";
   const footerEl = document.createElement("div");
@@ -2243,7 +2432,7 @@ async function createVisualTreemap(province, block, currentVisual, source) {
       function applyBucket() {
         const idx = parseInt(slider.value, 10) || 0;
         sel.bucket = buckets.length ? buckets[idx].value : null;
-        readout.innerText = buckets.length ? buckets[idx].label : "";
+        readout.innerText = buckets.length ? bucketReadout(buckets[idx], sel.unit) : "";
       }
       function rebuildBuckets() {
         buckets = treemapTimeBuckets(facts, sel.unit);
@@ -2402,6 +2591,8 @@ async function createVisualTreemap(province, block, currentVisual, source) {
 
   function render() {
     const data = factsToTreemap(facts, cfg, sel);
+    // Before the figure is sized (the header's height is part of the budget below).
+    setPartialNote(partialBucket(sel.unit, sel.bucket), source, partialEl);
     const trace = {
       type: "treemap",
       branchvalues: "total",
@@ -2500,6 +2691,8 @@ async function createVisualStratifiedBar(province, block, currentVisual, source,
   const headerEl = document.createElement("div"); headerEl.className = "treemap-header";
   const titleEl = document.createElement("div"); titleEl.className = "treemap-title";
   headerEl.appendChild(titleEl);
+  const partialEl = partialNoteElement();
+  headerEl.appendChild(partialEl);
   const chartDiv = document.createElement("div"); chartDiv.className = "treemap-chart";
   const footerEl = document.createElement("div"); footerEl.className = "treemap-footer";
   const controlHost = document.createElement("div"); controlHost.className = "treemap-controls-row";
@@ -2529,8 +2722,8 @@ async function createVisualStratifiedBar(province, block, currentVisual, source,
     const slider = document.createElement("input");
     slider.type = "range"; slider.className = "form-range"; slider.min = 0; slider.step = 1;
     slider.max = Math.max(0, values.length - 1); slider.value = currentIdx;
-    const readout = document.createElement("div"); readout.className = "small text-muted"; readout.innerText = values[currentIdx];
-    slider.oninput = () => { const i = parseInt(slider.value, 10) || 0; readout.innerText = values[i]; onChange(values[i]); render(); };
+    const readout = document.createElement("div"); readout.className = "small text-muted"; readout.innerText = partialLabel(values[currentIdx]);
+    slider.oninput = () => { const i = parseInt(slider.value, 10) || 0; readout.innerText = partialLabel(values[i]); onChange(values[i]); render(); };
     slider.onchange = () => { syncBarUrl(); };   // on release, like the treemap: one history entry per pick
     wrap.appendChild(lab); wrap.appendChild(slider); wrap.appendChild(readout); controlHost.appendChild(wrap);
   }
@@ -2538,6 +2731,10 @@ async function createVisualStratifiedBar(province, block, currentVisual, source,
   function render() {
     const fillTokens = s => String(s || "").replace("replace_substance", substanceLabel(sel.substance)).replace("replace_year", sel.year);
     titleEl.innerText = fillTokens(cfg.title || "Hospitalizations by Age and Sex");
+    // The whole chart is one year: when that year is incomplete every bar is hatched and the header
+    // says so (set before the figure is sized, which reads the header's height).
+    const yearPartial = isPartialPeriod(sel.year);
+    setPartialNote(yearPartial ? [sel.year] : [], source, partialEl);
 
     const ages = Array.from(new Set(parsed.map(p => p.age))).sort((a, b) => _ageBandRank(a) - _ageBandRank(b));
     const sexes = Array.from(new Set(parsed.map(p => p.sex))).sort((a, b) => (_SEX_RANK[a] ?? 9) - (_SEX_RANK[b] ?? 9));
@@ -2553,7 +2750,8 @@ async function createVisualStratifiedBar(province, block, currentVisual, source,
       y: ages.map(a => { const v = lookup[sex] && lookup[sex][a]; return (typeof v === "number") ? v : null; }),
       name: sex,
       type: "bar",
-      marker: { color: colorway[i % colorway.length], line: { width: 1, color: canaskMarkerLineColor() } },
+      marker: partialBarMarker({ color: colorway[i % colorway.length], line: { width: 1, color: canaskMarkerLineColor() } },
+                               ages.map(() => yearPartial)),
     }));
 
     // Stacked mode: label each bar's total above it so the stack reads as "total split into sub-bars".
@@ -2626,34 +2824,31 @@ async function createVisualExpectedActual(province, block, currentVisual, source
   const parsed = [];
   for (const f of facts) {
     if (f.dt !== "counts" || typeof f.v !== "number") continue;
-    const geoBits = String(f.geo == null ? "" : f.geo).split("||");
-    parsed.push({ drug: f.d, outcome: f.d2, t: String(f.t), v: f.v, prov: geoBits[0] || "", site: geoBits[1] || "" });
+    parsed.push({ drug: f.d, outcome: f.d2, t: String(f.t), v: f.v, prov: f.geo == null ? "" : String(f.geo) });
   }
   if (parsed.length === 0) { renderEmptyVisual("No data is available for this visual."); return; }
-  // Province / site options (geo = "Province||Site"), cascading like the treemap's geo levels.
-  const { provinces, sitesFor, levels: geoLevels } = geoPickerOptions(parsed, cfg);
+  // Province options (geo = the province), like the treemap's one geo level.
+  const { provinces, label: provinceLabel } = geoPickerOptions(parsed, cfg);
 
   const segments = (cfg.segments && cfg.segments.length) ? cfg.segments : [
     { key: "expected_only", label: "Only expected substance", color: "success" },
     { key: "expected_plus", label: "Expected substance + other noteworthy substances", color: "warning" },
     { key: "not_expected", label: "Did not contain expected substance", color: "danger" },
   ];
-  const sel = { unit: "all", bucket: null, prov: null, site: null };
-  // Deep link / Back-Forward: ea.p / ea.s (geo slugs), ea.u / ea.b (date unit + bucket slug, applied
+  const sel = { unit: "all", bucket: null, prov: null };
+  // Deep link / Back-Forward: ea.p (province slug), ea.u / ea.b (date unit + bucket slug, applied
   // once the date control has built its buckets below).
   const urlParams = new URLSearchParams(window.location.search || "");
   sel.prov = matchSlug(provinces, urlParams.get("ea.p"));
-  sel.site = matchSlug(sitesFor(sel.prov), urlParams.get("ea.s"));
   if (["year", "month"].includes(urlParams.get("ea.u"))) sel.unit = urlParams.get("ea.u");
   function selToParams() {
     const p = new URLSearchParams();
     if (sel.prov != null) p.set("ea.p", slugify(sel.prov));
-    if (sel.site != null) p.set("ea.s", slugify(sel.site));
     if (sel.unit !== "all") { p.set("ea.u", sel.unit); if (sel.bucket != null) p.set("ea.b", slugify(sel.bucket)); }
     return p.toString();
   }
   function syncEaUrl() { activeRendererParams = selToParams(); syncUrl(null, null, null); }
-  function filtersActive() { return sel.prov != null || sel.site != null || sel.unit !== "all"; }
+  function filtersActive() { return sel.prov != null || sel.unit !== "all"; }
   let resetBtn = null;
 
   // Layout: title + subtitle (header), chart, controls + note (footer) -- all inside #vis-div so the
@@ -2672,6 +2867,8 @@ async function createVisualExpectedActual(province, block, currentVisual, source
     subEl.innerText = cfg.subtitle;
     headerEl.appendChild(subEl);
   }
+  const partialEl = partialNoteElement();
+  headerEl.appendChild(partialEl);
   const chartDiv = document.createElement("div"); chartDiv.className = "treemap-chart";
   const footerEl = document.createElement("div"); footerEl.className = "treemap-footer";
   // The key is plain HTML (not Plotly's legend) so it wraps on narrow cards instead of overlapping
@@ -2690,12 +2887,12 @@ async function createVisualExpectedActual(province, block, currentVisual, source
   visDiv.appendChild(headerEl); visDiv.appendChild(chartDiv); visDiv.appendChild(footerEl);
 
   function render() {
+    setPartialNote(partialBucket(sel.unit, sel.bucket), source, partialEl);   // before the figure is sized
     // Aggregate the facts surviving the date filter: per-drug totals + per-segment counts.
     const totals = {};    // drug -> n samples in the current view
     const bySeg = {};     // outcome key -> {drug -> count}
     for (const p of parsed) {
       if (sel.prov != null && p.prov !== sel.prov) continue;
-      if (sel.site != null && p.site !== sel.site) continue;
       if (sel.unit !== "all" && sel.bucket != null && timeBucketOf(p, sel.unit) !== sel.bucket) continue;
       totals[p.drug] = (totals[p.drug] || 0) + p.v;
       if (!bySeg[p.outcome]) bySeg[p.outcome] = {};
@@ -2803,33 +3000,25 @@ async function createVisualExpectedActual(province, block, currentVisual, source
     aboutDataDiv.innerHTML = buildAboutDataHTML(source);
   }
 
-  // Province / site dropdowns first in the footer row, cascading (a province narrows the sites),
-  // mirroring the treemap's geo controls so the two visuals filter the same way.
-  const geoSelects = {};
-  function makeGeoSelect(name, labelText, options, current, onChange) {
+  // Province dropdown first in the footer row, mirroring the treemap's geo control so the two
+  // visuals filter the same way.
+  const provinceSelect = (function () {
     const wrap = document.createElement("div");
     wrap.className = "treemap-control text-start";
     const lab = document.createElement("label");
     lab.className = "form-label mb-0 small fw-semibold";
-    lab.innerText = labelText;
+    lab.innerText = provinceLabel;
     const select = document.createElement("select");
     select.className = "form-select form-select-sm";
-    select.id = `ea-${name}-select`; lab.htmlFor = select.id;
-    const fill = (opts, cur) => {
-      select.innerHTML = "";
-      [{ value: "", label: "All" }].concat(opts.map(v => ({ value: v, label: v }))).forEach(o => {
-        const opt = document.createElement("option"); opt.value = o.value; opt.innerText = o.label; select.appendChild(opt);
-      });
-      select.value = cur == null ? "" : cur;
-    };
-    fill(options, current);
-    select.onchange = () => { onChange(select.value === "" ? null : select.value); render(); syncEaUrl(); };
+    select.id = "ea-prov-select"; lab.htmlFor = select.id;
+    [{ value: "", label: "All" }].concat(provinces.map(v => ({ value: v, label: v }))).forEach(o => {
+      const opt = document.createElement("option"); opt.value = o.value; opt.innerText = o.label; select.appendChild(opt);
+    });
+    select.value = sel.prov == null ? "" : sel.prov;
+    select.onchange = () => { sel.prov = select.value === "" ? null : select.value; render(); syncEaUrl(); };
     wrap.appendChild(lab); wrap.appendChild(select); controlHost.appendChild(wrap);
-    geoSelects[name] = { select, fill };
-  }
-  makeGeoSelect("prov", geoLevels[0], provinces, sel.prov,
-                v => { sel.prov = v; sel.site = null; geoSelects.site.fill(sitesFor(sel.prov), null); });
-  makeGeoSelect("site", geoLevels[1], sitesFor(sel.prov), sel.site, v => { sel.site = v; });
+    return select;
+  })();
 
   // "Date checked" control: unit select + period slider, mirroring the treemap's time control (the
   // sibling visual on this dashboard) so the two filters read as one pattern. No seasonal unit here
@@ -2861,7 +3050,7 @@ async function createVisualExpectedActual(province, block, currentVisual, source
     function applyBucket() {
       const idx = parseInt(slider.value, 10) || 0;
       sel.bucket = buckets.length ? buckets[idx].value : null;
-      readout.innerText = buckets.length ? buckets[idx].label : "";
+      readout.innerText = buckets.length ? bucketReadout(buckets[idx], sel.unit) : "";
     }
     function rebuildBuckets() {
       buckets = treemapTimeBuckets(parsed, sel.unit);
@@ -2891,7 +3080,7 @@ async function createVisualExpectedActual(province, block, currentVisual, source
     dateCtl = { unitSelect, rebuildBuckets };
   })();
 
-  // Reset filters: all provinces / sites, all time. Disabled when nothing is filtered.
+  // Reset filters: all provinces, all time. Disabled when nothing is filtered.
   const resetWrap = document.createElement("div");
   resetWrap.className = "treemap-control treemap-reset text-start d-flex align-items-end";
   resetBtn = document.createElement("button");
@@ -2899,9 +3088,8 @@ async function createVisualExpectedActual(province, block, currentVisual, source
   resetBtn.className = "btn btn-outline-secondary btn-sm";
   resetBtn.innerHTML = '<i class="bi bi-arrow-counterclockwise"></i> Reset filters';
   resetBtn.onclick = () => {
-    sel.prov = null; sel.site = null; sel.unit = "all"; sel.bucket = null;
-    geoSelects.prov.select.value = "";
-    geoSelects.site.fill(sitesFor(null), null);
+    sel.prov = null; sel.unit = "all"; sel.bucket = null;
+    provinceSelect.value = "";
     dateCtl.unitSelect.value = "all";
     dateCtl.rebuildBuckets();
     render(); syncEaUrl();
@@ -2919,13 +3107,13 @@ async function createVisualExpectedActual(province, block, currentVisual, source
 // ---- Found substances (found_substance_series): what was in samples expected to be X -------------
 // Facts (counts, month AND quarter grain -- masterLoop hands us the active grain's facts): d = expected
 // drug, d2 = "__total__" (samples checked) | "<group>|__any__" (samples with ANY substance of the
-// group) | "<group>|<label>" (samples with that substance), geo = "Province||Site", v = sample count.
+// group) | "<group>|<label>" (samples with that substance), geo = the province, v = sample count.
 // Self-contained like the treemap: the viewer picks the expected drug (dropdown), a substance group
-// (clickable list beside the chart; a dropdown on phones) and province/site (cascading dropdowns);
+// (clickable list beside the chart; a dropdown on phones) and a province (dropdown; never a site);
 // counts are summed over the selected geos FIRST, then turned into % of the samples checked, so one
 // line per substance + a bold "Any <group>" line. Group order/labels come from visual_options.
 // found_groups (published by gen-visuals from the crosswalk; a group only in the facts falls back to
-// its key). Selection rides the URL as fs.e / fs.g / fs.p / fs.s via activeRendererParams.
+// its key). Selection rides the URL as fs.e / fs.g / fs.p via activeRendererParams.
 const FOUND_TOTAL_KEY = "__total__";
 const FOUND_ANY_LABEL = "__any__";
 // "Fentanyl & analogues" -> "fentanyl & analogues" for mid-sentence use, but "MDMA & analogues" /
@@ -2950,11 +3138,10 @@ async function createVisualFoundSubstances(province, block, currentVisual, sourc
   setActiveVisual(province, currentVisual);
   if (toggle) toggle.innerHTML = "";   // single data type (counts) -> no Measure toggle
 
-  // Parse once: {prov, site, t, expected, group, sub, v}. The total row has group null.
+  // Parse once: {prov, t, expected, group, sub, v}. The total row has group null.
   const parsed = [];
   for (const f of facts) {
     if (f.dt !== "counts" || typeof f.v !== "number" || f.d == null || f.d2 == null) continue;
-    const geoBits = String(f.geo == null ? "" : f.geo).split("||");
     const d2 = String(f.d2);
     let group = null, sub = FOUND_TOTAL_KEY, method = null;
     if (d2 !== FOUND_TOTAL_KEY) {
@@ -2966,7 +3153,7 @@ async function createVisualFoundSubstances(province, block, currentVisual, sourc
       const m = sub.match(/^(.*)\|(ftir|strip)$/);
       if (m) { sub = m[1]; method = m[2]; }
     }
-    parsed.push({ prov: geoBits[0] || "", site: geoBits[1] || "", t: String(f.t), expected: String(f.d), group, sub, method, v: f.v });
+    parsed.push({ prov: f.geo == null ? "" : String(f.geo), t: String(f.t), expected: String(f.d), group, sub, method, v: f.v });
   }
   if (parsed.length === 0) { renderEmptyVisual("No data is available for this visual."); return; }
 
@@ -2987,12 +3174,12 @@ async function createVisualFoundSubstances(province, block, currentVisual, sourc
   const expectedList = Object.keys(expectedTotals).sort((a, b) => (expectedTotals[b] - expectedTotals[a]) || a.localeCompare(b));
   if (expectedList.length === 0) { renderEmptyVisual("No data is available for this visual."); return; }
 
-  const { provinces, sitesFor, levels: geoLevels } = geoPickerOptions(parsed, cfg);
+  const { provinces, label: provinceLabel } = geoPickerOptions(parsed, cfg);
 
-  const sel = { expected: null, group: null, prov: null, site: null };
+  const sel = { expected: null, group: null, prov: null };
 
   // ---- aggregation for the current selection ----
-  const inSelection = p => p.expected === sel.expected && (sel.prov == null || p.prov === sel.prov) && (sel.site == null || p.site === sel.site);
+  const inSelection = p => p.expected === sel.expected && (sel.prov == null || p.prov === sel.prov);
   function aggregate() {
     const totals = {};             // period -> samples checked
     const hits = {};               // group -> sub -> period -> samples
@@ -3023,7 +3210,6 @@ async function createVisualFoundSubstances(province, block, currentVisual, sourc
     sel.expected = matchSlug(expectedList, params.get("fs.e"))
       || (expectedList.includes(cfg.default_expected) ? cfg.default_expected : expectedList[0]);
     sel.prov = matchSlug(provinces, params.get("fs.p"));
-    sel.site = matchSlug(sitesFor(sel.prov), params.get("fs.s"));
     sel.group = matchSlug(groupKeys, params.get("fs.g"));
   })();
   // The first group with any hit for the current expected drug + geos (`agg` = their aggregate,
@@ -3038,7 +3224,6 @@ async function createVisualFoundSubstances(province, block, currentVisual, sourc
     if (sel.expected != null) p.set("fs.e", slugify(sel.expected));
     if (sel.group != null) p.set("fs.g", slugify(sel.group));
     if (sel.prov != null) p.set("fs.p", slugify(sel.prov));
-    if (sel.site != null) p.set("fs.s", slugify(sel.site));
     return p.toString();
   }
   function syncFoundUrl() { activeRendererParams = selToParams(); syncUrl(null, null, null); }
@@ -3074,7 +3259,7 @@ async function createVisualFoundSubstances(province, block, currentVisual, sourc
   const controlHost = document.getElementById("vis-renderer-controls");
   controlHost.innerHTML = "";
 
-  const selects = {};   // name -> <select>, so a change elsewhere (group list click, province cascade) refreshes them
+  const selects = {};   // name -> <select>, so a change elsewhere (group list click, Reset) refreshes them
   function makeSelect(name, labelText, options, current, onChange, extraClass) {
     const wrap = document.createElement("div"); wrap.className = "vis-control" + (extraClass ? " " + extraClass : "");
     const lab = document.createElement("label"); lab.className = "vis-control-label mb-0";
@@ -3101,22 +3286,19 @@ async function createVisualFoundSubstances(province, block, currentVisual, sourc
              v => { sel.expected = v; if (sel.group == null) sel.group = defaultGroup(); });
   makeSelect("group", cfg.group_label || "Substances found", groupKeys.map(g => ({ value: g, label: groupLabel[g] })), sel.group,
              v => { sel.group = v; }, "found-group-select");
-  makeSelect("prov", geoLevels[0], withAll(provinces, "All"), sel.prov,
-             v => { sel.prov = v; sel.site = null; selects.site.fill(withAll(sitesFor(sel.prov), "All"), null); });
-  makeSelect("site", geoLevels[1], withAll(sitesFor(sel.prov), "All"), sel.site, v => { sel.site = v; });
+  makeSelect("prov", provinceLabel, withAll(provinces, "All"), sel.prov, v => { sel.prov = v; });
 
   // ---- Reset filters: back to the manifest's default expected drug, its first non-empty group, all geos ----
   const defaultExpected = expectedList.includes(cfg.default_expected) ? cfg.default_expected : expectedList[0];
   function filtersActive(agg) {
-    if (sel.prov != null || sel.site != null || sel.expected !== defaultExpected) return true;
+    if (sel.prov != null || sel.expected !== defaultExpected) return true;
     return sel.group !== defaultGroup(agg);   // the selection IS the default expected + geos here, so its aggregate serves
   }
   function resetFilters() {
-    sel.prov = null; sel.site = null; sel.expected = defaultExpected;
+    sel.prov = null; sel.expected = defaultExpected;
     sel.group = defaultGroup();
     selects.expected.select.value = sel.expected;
     selects.prov.select.value = "";
-    selects.site.fill(withAll(sitesFor(null), "All"), null);
     selects.group.select.value = sel.group == null ? "" : sel.group;
     render(); syncFoundUrl();
   }
@@ -3215,8 +3397,8 @@ async function createVisualFoundSubstances(province, block, currentVisual, sourc
     // The samples checked per period, written across the top of the plot so every percentage reads
     // against its n at a glance (thinned when there are many periods; the last period always shows).
     const nStep = Math.max(1, Math.ceil(agg.periods.length / 14));
-    const nRow = agg.periods.map((t, i) => ((i % nStep === 0 || i === agg.periods.length - 1) ? {
-      x: t, y: 107, xref: "x", yref: "y", text: (i === 0 ? "n = " : "") + agg.totals[t], showarrow: false,
+    const nRow = agg.periods.map((t, i) => ((i % nStep === 0 || i === agg.periods.length - 1 || isPartialPeriod(t)) ? {
+      x: t, y: 107, xref: "x", yref: "y", text: (i === 0 ? "n = " : "") + agg.totals[t] + (isPartialPeriod(t) ? " so far" : ""), showarrow: false,
       font: { size: 10, color: canaskMarkerLineColor() }, xanchor: "center", yanchor: "middle",
     } : null)).filter(Boolean);
     const colorway = canaskColorway();
@@ -3262,7 +3444,7 @@ async function createVisualFoundSubstances(province, block, currentVisual, sourc
       width: Math.max(240, (chartDiv.clientWidth || (cardW - listW)) - 2),
       height: bodyBudget - 2,
       xaxis: Object.assign({ title: { text: cfg.x_axis_title || "Date checked", standoff: 12 }, automargin: true, fixedrange: true },
-                           grainXAxis(grain, agg.periods)),
+                           grainXAxis(grain, agg.periods), partialXAxis(grain, agg.periods)),
       // Headroom above 100% holds the n row (annotations at y=107); ticks stop at 100.
       yaxis: { range: [0, 114], tickvals: [0, 20, 40, 60, 80, 100], ticksuffix: "%",
                title: { text: cfg.y_axis_title || "% of samples checked", standoff: 10 }, fixedrange: true },
@@ -3298,8 +3480,15 @@ async function createVisualFoundSubstances(province, block, currentVisual, sourc
     agg.periods.forEach(t => { totalsRow.insertCell(-1).innerText = String(agg.totals[t]); });
     addRow(anyLabel, groupHits[FOUND_ANY_LABEL], true);
     subs.forEach(s => addRow(s, groupHits[s], false, s));
+    flagPartialColumns(table);
     makeSortableTable(table);
     tableDiv.innerHTML = "";
+    const partialNote = partialNoteText(partialAmong(agg.periods), source);
+    if (partialNote) {   // with the table, like the methods footnote: the chart's height is budgeted once
+      const partialEl = document.createElement("p"); partialEl.className = "table-caption text-start";
+      partialEl.innerText = partialNote;
+      tableDiv.appendChild(partialEl);
+    }
     if (cfg.note) {   // the methods footnote sits with the table, so the chart keeps the whole card
       const noteEl = document.createElement("p"); noteEl.className = "table-caption text-start";
       noteEl.innerText = cfg.note;

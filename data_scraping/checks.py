@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import pandas
 
 from data_scraping.contracts import read_frames
+from data_scraping.values import same_value
 
 _NUMERIC_OK_RATIO = 0.95   # share of non-null, non-marker cells that must parse in a typed column
 _MAX_LISTED = 20
@@ -83,12 +84,23 @@ def _kind_problem(series, kind, markers):
     return None
 
 
-def tier1(path, contract):
+def tier1(path, contract, history_until=None):
+    """`history_until`: the file was uploaded as history with this "data until" date, so it is
+    checked by the contract's `history` reader (the layout of its own month), not as a current file."""
     results = []
     ext = os.path.splitext(path)[1].lstrip(".").lower()
     if ext != contract.ext:
         return Tier1Outcome(False, [CheckResult("file_type", "fail", f"expected a .{contract.ext} file, got .{ext}")])
-    if contract.custom:
+    if history_until is not None:
+        if contract.history is None:
+            return Tier1Outcome(False, [CheckResult("structure", "fail", "this source only takes its newest data")])
+        try:
+            contract.history(path, history_until)
+        except Exception as exc:
+            return Tier1Outcome(False, [CheckResult("structure", "fail", str(exc))])
+        if contract.custom:
+            return Tier1Outcome(True, [CheckResult("structure", "pass", "workbook parsed in the layout of its month")])
+    elif contract.custom:
         try:
             contract.custom(path)
         except Exception as exc:   # unreadable/malformed file is a rejection, not a crash
@@ -112,7 +124,8 @@ def tier1(path, contract):
             continue
         present = [str(c) for c in frame.columns]
         missing = [c for c in sheet.required if c not in present]
-        extra = [c for c in present if c not in sheet.required and not c.startswith("Unnamed")]
+        extra = [c for c in present
+                 if c not in sheet.required and c not in sheet.ignored and not c.startswith("Unnamed")]
         for column in missing:
             hint = difflib.get_close_matches(column, extra, n=1, cutoff=0.6)
             suffix = f" -- did it become '{hint[0]}'?" if hint else ""
@@ -145,16 +158,23 @@ def _row_total(frames, contract):
 
 
 def _settled_change_ratio(old, new, rev):
+    """The share of the active version's SETTLED values (those in periods older than its newest
+    `recent_periods`) that the new file changes or no longer has. Values are compared with
+    values.same_value: a blank is equal to a blank. (Comparing them as strings counted every blank
+    cell as a change -- NaN never equals NaN -- which turned a 2% revision into a 26% warning.)"""
     periods = sorted(old[rev.period_column].dropna().astype(str).unique())
     settled = set(periods[:-rev.recent_periods]) if rev.recent_periods else set(periods)
     if not settled:
         return 0.0
     keys = list(rev.key_columns) + [rev.period_column]
     old_s = old[old[rev.period_column].astype(str).isin(settled)]
-    merged = old_s.merge(new, on=keys, how="left", suffixes=("_old", "_new"))
-    before = merged[f"{rev.value_column}_old"].astype(str)
-    after = merged[f"{rev.value_column}_new"].astype(str)
-    return float((before != after).mean()) if len(merged) else 0.0
+    merged = old_s.merge(new, on=keys, how="left", suffixes=("_old", "_new"), indicator=True)
+    if not len(merged):
+        return 0.0
+    changed = sum(1 for before, after, side in zip(merged[f"{rev.value_column}_old"], merged[f"{rev.value_column}_new"],
+                                                   merged["_merge"])
+                  if side == "left_only" or not same_value(before, after))
+    return changed / len(merged)
 
 
 def tier2(spec, new_path, new_until, new_hash, active):
@@ -185,7 +205,8 @@ def tier2(spec, new_path, new_until, new_hash, active):
                 ratio = _settled_change_ratio(old_frames[name], new_frames[name], sheet.revision) * 100
                 if ratio > spec.thresholds.revision_warn_pct:
                     results.append(CheckResult("settled_revisions", "warn",
-                                               f"{_label(name)}: {ratio:.1f}% of settled values changed"))
+                                               f"{_label(name)}: {ratio:.1f}% of settled values changed (values in periods older than "
+                                               f"the newest {sheet.revision.recent_periods}). Compare shows which."))
 
     if spec.contract and spec.contract.compare:
         try:

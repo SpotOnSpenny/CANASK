@@ -4,6 +4,7 @@ from datetime import date
 import pandas
 import pytest
 
+from data_viz import das_ingest
 from data_viz.das_ingest import (
     _chunked,
     _date,
@@ -149,3 +150,21 @@ class TestResolveColumns:
         frame = pandas.DataFrame(columns=["Date Returned A", "Date Returned B"])
         resolved = _resolve_columns(frame, {"date_returned": "Date Returned"}, "sheet")
         assert resolved["date_returned"] == "Date Returned A"
+
+
+class TestNpsProvince:
+    """The NPS sheet's province cell is typed by hand in the older files: a full name, an accent,
+    or several provinces in one cell. The samples sheets always carry the two-letter code."""
+
+    @pytest.mark.parametrize("raw, expected", [
+        ("ON", "ON"), ("Ontario", "ON"), ("Québec", "QC"), ("quebec", "QC"), (None, None),
+        ("Alberta, British Columbia, Manitoba, Ontario, Saskatchewan, Yukon", "AB, BC, MB, ON, SK, YT"),
+        ("Montreal", "Montreal"),            # not a province: left as written
+        ("ONT", "ONT"),
+    ])
+    def test_a_province_name_becomes_its_code(self, raw, expected):
+        assert das_ingest._nps_province(raw) == expected
+
+    def test_a_value_the_column_cannot_hold_is_a_refusal_not_a_cut(self):
+        with pytest.raises(ValueError, match="NPS.*province"):
+            das_ingest._nps_province("somewhere " * 8)

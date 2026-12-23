@@ -28,6 +28,17 @@ class TestTier1:
         assert out.ok
         assert any("Sex" in n.message for n in levels(out, "notice"))
 
+    def test_a_column_the_contract_knows_is_unused_raises_no_notice(self, tmp_path):
+        import dataclasses
+        from data_scraping.contracts import FileContract
+        known = FileContract(ext="csv", sheets={None: dataclasses.replace(FAKE_CONTRACT.sheets[None],
+                                                                          ignored=frozenset({"Sex"}))})
+        rows = [dict(r, Sex="Male", Age="All") for r in good_rows()]
+        out = checks.tier1(write_csv(tmp_path / "f.csv", rows), known)
+        assert out.ok
+        notices = [n.message for n in levels(out, "notice")]
+        assert any("Age" in n for n in notices) and not any("Sex" in n for n in notices)
+
     def test_rename_hint(self, tmp_path):
         rows = [{"Region": r["Region"], "Year": r["Year"], "Values": r["Value"]} for r in good_rows()]
         out = checks.tier1(write_csv(tmp_path / "f.csv", rows), FAKE_CONTRACT)

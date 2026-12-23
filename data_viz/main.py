@@ -173,6 +173,7 @@ STATIC_PAGE_TITLES = {
     "main.page_not_found": "Page Not Found",
     "main.das_explorer_page": "DAS Explorer",
     "main.confluence_page": "Confluence",
+    "main.municipal_page": "Municipal Reports",
     "feedback_admin.page": "Feedback",
     "auth.login": "Login",
     "auth.invite_user": "Invite User",
@@ -182,6 +183,7 @@ STATIC_PAGE_TITLES = {
     "auth.data_ownership": "Data Ownership",
     "auth.account": "My Account",
     "data_updates.page": "Data Updates",
+    "data_updates.compare": "Compare Versions",
     "auth.accept_invite": "Accept Invite",
     "auth.forgot_password": "Forgot Password",
     "auth.reset_password": "Reset Password",
@@ -315,6 +317,43 @@ def confluence_page():
         return denied
     return _render_dash("v1/confluence.jinja", confluence_config=confluence_config(current_user),
                         das_source=das_source(), **_starting_view_context("confluence"))
+
+
+# Municipal Reports: one map (Canada -> province -> city) and a city's report beside it, drawn by
+# static/js/municipal.js. A city report is one Visuals row under the city's own scope (see
+# data_viz/municipal.py), so access is the standard per-visual rule, checked here and on the API.
+# `place` is a province or a city the map opens on; the page moves between them without a request.
+@main_blueprint.route("/v1/municipal")
+@main_blueprint.route("/v1/municipal/<place>")
+def municipal_page(place=None):
+    from flask_login import current_user
+    from .municipal import open_cities
+    from .provinces import PROVINCE_CODES
+    cities = open_cities(current_user)
+    if not cities:
+        flash("That page isn't available.", "danger")
+        if request.headers.get("HX-Request") == "true":
+            return ("", 204, {"HX-Redirect": url_for("main.index")})
+        return redirect(url_for("main.index"))
+    if place is not None and place not in PROVINCE_CODES and place not in {city.slug for city in cities}:
+        return redirect(url_for("main.municipal_page"))
+    config = {"place": place, "base": url_for("main.municipal_page"),
+              "geo": url_for("static", filename="assets/municipal_geo.json"),
+              "cities": {city.slug: url_for("main.municipal_data", city=city.slug) for city in cities}}
+    return _render_dash("v1/municipal.jinja", muni_config=config)
+
+
+@main_blueprint.route("/api/v1/municipal/<city>/data")
+@limiter.limit(lambda: current_app.config["RATELIMIT_API"])
+def municipal_data(city):
+    from flask_login import current_user
+    from .municipal import CITIES, build_report, report_access_allowed
+    report = CITIES.get(city)
+    if report is None:
+        return jsonify({"error": "unknown city"}), 404
+    if not report_access_allowed(current_user, report):
+        return jsonify({"error": "forbidden"}), 403
+    return jsonify(build_report(report, current_user))
 
 
 # JSON APIs the DAS Explorer fetches: one page of table rows (Tabulator's remote pagination/sort/

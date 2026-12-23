@@ -1,26 +1,93 @@
+{# One run in the log: a <tbody> holding its row and its details row. While the run is in flight
+   the whole tbody polls itself. A run that is waiting for someone to publish or discard it is
+   tinted (du-attention) until one of the two is done, failed checks or not. #}
+{% from "v1/partials/data_updates_macros.jinja" import status_pill, check_pill, day %}
 {% set in_flight = run.status in ("validating", "running") %}
-<tr id="run-{{ run.id }}" {% if in_flight %}hx-get="/v1/admin/data-updates/runs/{{ run.id }}" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
-  <td>{{ run.started_at|mt }}</td>
-  <td>{{ run.source_key }}</td>
-  <td>{{ run.trigger }}{% if run.triggered_by %} ({{ run.triggered_by.username }}){% endif %}</td>
-  <td>{% if in_flight %}<span class="spinner-border spinner-border-sm"></span> {{ "Validating…" if run.status == "validating" else "Running…" }}
-      {% else %}{{ run.status.replace("_", " ") }}{% endif %}</td>
-  <td>{{ run.data_until or "—" }}{% if run.previous_data_until %} <small class="text-muted">(was {{ run.previous_data_until }})</small>{% endif %}</td>
-  <td class="text-nowrap">
-    <details><summary class="small">Details</summary>
-      {% for c in run.check_results or [] %}<div class="small">[{{ c.level }}] {{ c.message }}</div>{% endfor %}
-      {% for n in run.notices or [] %}<div class="small text-primary">[new data] {{ n.message }}</div>{% endfor %}
-      {% if run.decided_by %}<div class="small text-muted">Decided by {{ run.decided_by.username }} · {{ run.decided_at|mt }}</div>{% endif %}
-      {% if is_admin and run.error %}<pre class="small mb-0">{{ run.error }}</pre>{% endif %}
-    </details>
-    {% if is_admin %}
-      {% if run.status == "held" %}
-        <button class="btn btn-sm btn-success" hx-get="/v1/admin/data-updates/runs/{{ run.id }}/confirm/publish" hx-target="#data-updates-modal-content" data-bs-toggle="modal" data-bs-target="#dataUpdatesModal">Publish</button>
-        <button class="btn btn-sm btn-outline-danger" hx-get="/v1/admin/data-updates/runs/{{ run.id }}/confirm/discard" hx-target="#data-updates-modal-content" data-bs-toggle="modal" data-bs-target="#dataUpdatesModal">Discard</button>
-      {% elif run.id in rollback_ids %}
-        <button class="btn btn-sm btn-outline-warning" hx-get="/v1/admin/data-updates/runs/{{ run.id }}/confirm/rollback" hx-target="#data-updates-modal-content" data-bs-toggle="modal" data-bs-target="#dataUpdatesModal">
-          {{ "Replay to here" if run.source_key == "nationalDAS" else "Roll back to this" }}</button>
+{% set checks = run.check_results or [] %}
+{% set warnings = checks|selectattr("level", "equalto", "warn")|list|length %}
+{% set failures = checks|selectattr("level", "equalto", "fail")|list|length %}
+{% set modal = 'hx-target="#data-updates-modal-content" data-bs-toggle="modal" data-bs-target="#dataUpdatesModal"' %}
+{# With no live version of the source there is nothing to compare this run with: the same page then
+   shows what the file holds and which charts it would fill, and the link says "Review". #}
+{% set has_live = run.source_key in (live_keys or ()) %}
+<tbody id="run-{{ run.id }}"{% if run.status == "held" %} class="du-attention"{% endif %}{% if in_flight %} hx-get="/v1/admin/data-updates/runs/{{ run.id }}" hx-trigger="every 5s" hx-swap="outerHTML"{% endif %}>
+  <tr>
+    <td class="text-nowrap">{{ run.started_at|mt }}</td>
+    <td>{{ run.source_key|source_label }}</td>
+    <td>{{ du_trigger_labels.get(run.trigger, run.trigger) }}{% if run.triggered_by %}
+      <span class="text-body-secondary">· {{ run.triggered_by.username }}</span>{% endif %}</td>
+    <td>
+      {{ status_pill(run.status) }}
+      {% if failures or warnings %}
+      <span class="small text-body-secondary text-nowrap ms-1">
+        {%- if failures %}{{ failures }} failed check{{ "" if failures == 1 else "s" }}{% endif %}
+        {%- if failures and warnings %}, {% endif %}
+        {%- if warnings %}{{ warnings }} warning{{ "" if warnings == 1 else "s" }}{% endif -%}
+      </span>
       {% endif %}
-    {% endif %}
-  </td>
-</tr>
+    </td>
+    <td class="text-nowrap">{{ day(run.data_until) }}{% if run.previous_data_until and run.previous_data_until != run.data_until %}
+      <div class="small text-body-secondary">was {{ day(run.previous_data_until) }}</div>{% endif %}</td>
+    <td class="text-end text-nowrap">
+      {% if is_admin and run.status == "held" %}
+      <a class="btn btn-sm btn-outline-secondary" href="/v1/admin/data-updates/runs/{{ run.id }}/compare"
+         hx-get="/v1/admin/data-updates/runs/{{ run.id }}/compare" hx-target="#content-div" hx-swap="innerHTML"
+         hx-push-url="true">{{ "Compare" if has_live else "Review" }}</a>
+      <button type="button" class="btn btn-sm btn-primary" hx-get="/v1/admin/data-updates/runs/{{ run.id }}/confirm/publish" {{ modal|safe }}>Publish</button>
+      <button type="button" class="btn btn-sm btn-outline-danger" hx-get="/v1/admin/data-updates/runs/{{ run.id }}/confirm/discard" {{ modal|safe }}>Discard</button>
+      {% endif %}
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-run-details aria-expanded="false"
+              aria-controls="run-detail-{{ run.id }}">Details</button>
+    </td>
+  </tr>
+  <tr id="run-detail-{{ run.id }}" class="du-detail" hidden>
+    <td colspan="6">
+      <div class="du-detail-body">
+        <div class="du-detail-main">
+          {% if checks %}
+          <h6 class="du-detail-title">Checks</h6>
+          <ul class="du-checks">
+            {% for c in checks %}<li>{{ check_pill(c.level) }} <span>{{ c.message }}</span></li>{% endfor %}
+          </ul>
+          {% endif %}
+          {% if run.notices %}
+          <h6 class="du-detail-title">New in the source, not charted yet</h6>
+          <ul class="du-checks">
+            {% for n in run.notices %}<li>{{ check_pill("notice") }} <span>{{ n.message }}</span></li>{% endfor %}
+          </ul>
+          {% endif %}
+          {% if is_admin and run.error %}
+          <h6 class="du-detail-title">Error</h6>
+          <pre class="du-error">{{ run.error }}</pre>
+          {% endif %}
+          {% if not checks and not run.notices and not (is_admin and run.error) %}
+          <p class="small text-body-secondary mb-0">{% if in_flight %}Still running: the checks appear here when it finishes.{% else %}No checks were recorded for this run.{% endif %}</p>
+          {% endif %}
+        </div>
+        <div class="du-detail-side">
+          <dl class="du-facts">
+            <dt>Run</dt><dd>#{{ run.id }}</dd>
+            {% if run.scraped_on %}<dt>Source dated</dt><dd>{{ day(run.scraped_on) }}</dd>{% endif %}
+            {% if run.original_filename %}<dt>Uploaded as</dt><dd class="text-break">{{ run.original_filename }}</dd>{% endif %}
+            {% if run.finished_at %}<dt>Finished</dt><dd>{{ run.finished_at|mt }}</dd>{% endif %}
+            {% if run.decided_by %}<dt>Decided by</dt><dd>{{ run.decided_by.username }} · {{ run.decided_at|mt }}</dd>{% endif %}
+            {% if run.is_active %}<dt>Status</dt><dd>The site is built from this version</dd>{% endif %}
+          </dl>
+          {% if is_admin and run.s3_key %}
+          <div class="du-detail-actions">
+            <a class="btn btn-sm btn-outline-secondary" href="/v1/admin/data-updates/runs/{{ run.id }}/compare"
+               hx-get="/v1/admin/data-updates/runs/{{ run.id }}/compare" hx-target="#content-div" hx-swap="innerHTML"
+               hx-push-url="true"><i class="bi bi-arrow-left-right me-1" aria-hidden="true"></i>{{ "Compare with the version before" if run.status == "published" else ("Compare with the live version" if has_live else "Review this version") }}</a>
+            <a class="btn btn-sm btn-outline-secondary" href="/v1/admin/data-updates/runs/{{ run.id }}/download" download>
+              <i class="bi bi-download me-1" aria-hidden="true"></i>Download the file</a>
+            {% if run.id in rollback_ids %}
+            <button type="button" class="btn btn-sm btn-outline-danger" hx-get="/v1/admin/data-updates/runs/{{ run.id }}/confirm/rollback" {{ modal|safe }}>
+              {{ "Replay the DAS history to here" if run.source_key == "nationalDAS" else "Roll back to this version" }}</button>
+            {% endif %}
+          </div>
+          {% endif %}
+        </div>
+      </div>
+    </td>
+  </tr>
+</tbody>

@@ -1,102 +1,94 @@
+# Saskatchewan Coroners Service: "Confirmed and Suspected Drug Toxicity Deaths" (a PDF report on
+# the Saskatchewan Publications Centre, https://publications.saskatchewan.ca/#/products/128069,
+# republished about monthly).
+#
+# The report is a PDF of tables, so it is read with pypdf and each table the cleaner uses is
+# rebuilt line by line (parse_tables). The parser finds tables by their TITLES, so new years and
+# months are picked up on their own, but a renamed or restructured table needs a code change:
+# table_problems() refuses a report whose tables no longer look right instead of writing a
+# workbook with holes in it.
+#
+# The workbook keeps the layout the cleaner's reader expects (generate_visuals.pull_data): one
+# sheet per table, the table's title in B1, its column names in row 2, an empty row, then the rows
+# behind a running number. Cells are text exactly as the report prints them ("--", "6*").
+#
+# Change check: one request to the Publications Centre's listing per run; the PDF is downloaded
+# only when the listing changed after the version we already hold (`scraped_on` is the listing's
+# own "last changed" date, UTC). "Data until" is the date the report says it was updated to.
+#
+# The Publications Centre's server sends its certificate without the intermediate that signs it
+# (browsers fetch it themselves; Python does not), so the request adds that one public DigiCert
+# certificate to the usual trust store. Verification stays on. When the site renews under a
+# different intermediate the request fails with a certificate error: replace the file in
+# scraping_utilities/certs (the new one is named in the site certificate's "CA Issuers" field).
+# The file is PEM text named .crt on purpose: *.pem is ignored by git and by the Docker build.
+#
+# No Selenium; pypdf is imported lazily so this module imports on the web image.
+
 # Python Standard Library Imports
-import re
-import sys
-import os
-import shutil
-import pandas
 import datetime
+import os
+import re
+import ssl
 
 # External Dependency Imports
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support import expected_conditions
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.common.exceptions import TimeoutException
-import urllib3
-from pypdf import PdfReader
-from alive_progress import alive_bar
+import pandas
 
 # Internal Dependency Imports
-sys.dont_write_bytecode = True
-sys.path.append("data_scraping/scraping_utilities")
-from driver import start_driver
-from checkUps import checkup_output
+from data_scraping.context import ScrapeResult
+from data_scraping.scraping_utilities import web, workbook
 
-#######################################################################################
-#                                       Notes:                                        #
-# This data source is quirky, and not like the other data sources. Instead of having  #
-# data exist in a table, or a chart, or extractable format, it instead is a report in #
-# PDF format. We can simply request the URL and download the PDF in order to get the  #
-# raw data, but we'll still need to parse the PDF in order to extrac the data into a  #
-# machine readable format like a CSV, as we have been for the other databases. PyPDF  #
-# seems to be the best library for this task, so this file will use that.             #
-#                                                                                     #
-# The data source page is https://publications.saskatchewan.ca/#/products/128069, and  #
-# there contains a link to the PDF that will allow us to download the report. Just to #
-# be sure that we're getting the most up to date report, the script also will go to   #
-# the data source page, and click the download link, in case the URL changes when the #
-# report gets updated year over year.                                                 #
-#                                                                                     #
-# Parsing the PDF will be somewhat interesting as well as the PDF is essentially just #
-# a bunch of tables with a hard to read structure. To do so, the script makes use of  #
-# a pretty large match case statement which parses the doccument line by line and     #
-# searches for the titles of tables that we expect to see in the report. This means   #
-# that the script will always be able to find the tables, and won't have an issue as  #
-# new years/months are updated and added. However, the tradeoff here is that the      #
-# script will need to be updated with new titles and new rules when new tables are    #
-# added. In order to watch for this, the script will first check how many pages are   #
-# in the report, to see if it matches what we expect to see. If there are more tables #
-# then there will be more pages, and the script will spit out a warning stating this. #
-# The script will also not delete the raw pdf so that there's an opportunity to check #
-# and see what data was missed if any, or otherwise update the scripts expected pages #
-#######################################################################################
+KEY = "skPubCentre"
+PRODUCT_ID = 128069
+API = "https://publications.saskatchewan.ca/api/v1/products"
+INTERMEDIATE_CERT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                 "scraping_utilities", "certs", "DigiCertGlobalG2TLSRSASHA2562020CA1.crt")
+# The tables the cleaner reads (generate_visuals.v1_SK_export_clean), by the key parse_tables
+# gives them, with the first column each must have and the fewest rows it has ever had.
+NEEDED_TABLES = {
+    "Confirmed&SuspectedDrugToxicityDeathsbyMannerofDeath": ("Year", 5),
+    "BreakdownofOpioidDrugsIdentifiedinConfirmedDrugToxicityDeathsbyMannerofDeath": ("Year", 16),
+    "ConfirmedDrugToxicityDeathsbyPlaceofDeath": ("Location", 100),
+}
+_UPDATED = re.compile(r"Confirmed Drug Toxicity Deaths Updated\s*[\u2013\u2014-]\s*([A-Z][a-z]+ \d{1,2}, \d{4})")
 
-# Function to scrape the Saskatchewan Publication Centre coroners report
-def sk_pubcentre_scrape(driver, expected_pages):
-    # Check for files and output directory
-    output_dir, needed_files, existing_files = checkup_output(["skPubCentre"])
-    # Check if there's existing data
-    date_scraped = None
-    for file in existing_files:
-        if "skPubCentre" in file:
-            date_scraped = file.split("_")[0]
-            existing_file = file
-            break
-    # Instantiate the http pool for requests
-    http = urllib3.PoolManager()
-    # Navigate to the data source page
-    driver.get("https://publications.saskatchewan.ca/#/products/128069")
-    # Find the download link for the report
+
+def _http():
+    context = ssl.create_default_context()
+    context.load_verify_locations(cafile=INTERMEDIATE_CERT)
+    return web.pool(ssl_context=context)
+
+
+def listing(product):
+    """(download format id, the UTC date the listing last changed) for the report's PDF. Raises
+    when the listing has no single PDF or no date: reading "unchanged" would skip the source."""
+    pdfs = [f for f in product.get("productFormats", []) if f.get("productFormatType") == "PDF"]
+    if len(pdfs) != 1:
+        raise RuntimeError(f"expected one PDF on the Saskatchewan listing, found {len(pdfs)}")
     try:
-        download_link = WebDriverWait(driver, 10).until(expected_conditions.presence_of_element_located((By.XPATH, "//li[@class='ng-scope']/a"))).get_attribute("href")
-    except TimeoutException:
-        print("The download link was not found on the page.")
-        return
-    # Download the report with the http pool
-    raw_data_file = os.path.join(output_dir, "raw_pdf.pdf")
-    with http.request('GET', download_link, preload_content=False) as data_response, open(raw_data_file, 'wb') as out_file:       
-        print("Downloading the PDF report...")
-        shutil.copyfileobj(data_response, out_file)
-    # Release the connection stream
-    data_response.release_conn()
-    # Get the date that the document was published from the PDF metadata then remove it from memory
-    reader = PdfReader(raw_data_file)
-    date_of_report = str(reader.metadata.creation_date).split(" ")[0].replace("-", "")
-    pages = len(reader.pages)
+        changed = datetime.datetime.fromisoformat(product["activeTimestamp"].replace("Z", "+00:00"))
+    except (KeyError, AttributeError, ValueError):
+        raise RuntimeError("the Saskatchewan listing has no usable 'last changed' time")
+    return pdfs[0]["productFormatId"], changed.astimezone(datetime.timezone.utc).date()
 
-    # Check if the current data is already up to date
-    if date_of_report == date_scraped:
-        print("The data is already up to date.")
-        os.remove(raw_data_file)
-        return
-    else:
-        print("A newer report has been published! Extracting data from the newest report...")
-    # If we aren't up to date,check to see if anything new and spicy has been added to the report by checking the number of pages
-    dont_delete = False
-    if pages != expected_pages:
-        print("The number of pages in the report has changed but the scraper will only catch expected tables.")
-        print("Running the extraction anyways, but be sure to check the raw data for missing data!")
-        print("The raw data will not be deleted from the output directory for follow up use.")
-        dont_delete = True
+
+def report_date(pdf_lines):
+    """The date the report says its confirmed deaths were updated to (its cover page)."""
+    match = _UPDATED.search(" ".join(" ".join(pdf_lines[:60]).split()))
+    if not match:
+        raise RuntimeError("the report's 'Confirmed Drug Toxicity Deaths Updated' date was not found")
+    return datetime.datetime.strptime(match.group(1), "%B %d, %Y").date()
+
+
+def _add_row(table, cells):
+    """`table` with one more row of text cells; a wider row widens the table."""
+    return pandas.concat([table, pandas.DataFrame([list(cells)], dtype=object)], ignore_index=True)
+
+
+def parse_tables(pdf_lines):
+    """{table key: DataFrame} for the enabled tables. Row 0 of each frame is its column names;
+    every cell is text as the report prints it. (The line-by-line rules below are the original
+    scraper's, unchanged.)"""
     # Look for the table titles in the pages of the report
     # Set the enabled/disabled flag to pull additional titles
     titles =[
@@ -118,11 +110,6 @@ def sk_pubcentre_scrape(driver, expected_pages):
     # Instantiate a list of data frames to hold the tables
     report_tables = {}
 
-    # Put each new line of the PDF into a list
-    pages = [page.extract_text() for page in reader.pages]
-    pdf_lines = []
-    for page in pages:
-        pdf_lines.extend(page.split("\n"))
     # Instantiate some variables to help with iteration
     searching = True
     join_with_next = False
@@ -200,7 +187,7 @@ def sk_pubcentre_scrape(driver, expected_pages):
                                 clean_header_cols.extend(split_on_caps(col))
                         header = " ".join(clean_header_cols)
                         header = "Year MannerOfDeath " + header.replace(" -", "")
-                        table = table._append(pandas.Series(header.split(" ")), ignore_index=True)
+                        table = _add_row(table, header.split(" "))
                         header = ""
                         year = line[:4]                       
                     # If it's not the first data row and a year is there, set the year as that
@@ -360,7 +347,7 @@ def sk_pubcentre_scrape(driver, expected_pages):
                                 year_of_data += 1
                             years = f"{years} {year_of_data}"
                         # Add the header of years to the table
-                        table = table._append(pandas.Series(years.split(" ")), ignore_index=True)
+                        table = _add_row(table, years.split(" "))
                         # Add a lable for the row of drugs
                         line = f"Drug {line}"
                     # If the line is a data row, loop over the start of the line until we aren't looking at the location anymore
@@ -383,7 +370,7 @@ def sk_pubcentre_scrape(driver, expected_pages):
                         # Manually set the header
                         header = "Year DeathsWhereMethamphetamineToxicityWasSoleCause DeathsWhereCombinedToxicityWithMethamphetamineWasCause Total"
                         # Add the header to the table
-                        table = table._append(pandas.Series(header.split(" ")), ignore_index=True)
+                        table = _add_row(table, header.split(" "))
                         # Skip to content
                         for skip_index, line in enumerate(pdf_lines[line_index + 1:]):
                             if line.startswith("2016"):
@@ -407,14 +394,14 @@ def sk_pubcentre_scrape(driver, expected_pages):
                         # Manually set the header
                         header = "Year DeathsWhereXylazineToxicityWasSoleCause DeathsWhereCombinedToxicityWithXylazineWasCause Total"
                         # Add the header to the table
-                        table = table._append(pandas.Series(header.split(" ")), ignore_index=True)
+                        table = _add_row(table, header.split(" "))
                     if not line[0].isnumeric():
                         skip_line = True
                     if line.startswith(str(datetime.datetime.now().year)): #TODO Fix this, it doesn't work because the last year of data doesn't match the current year, so the table never starts searching again
                         save_table = True
             # Append the line to the table
             if not skip_line:
-                table = table._append(pandas.Series(line.split(" ")), ignore_index=True)
+                table = _add_row(table, line.split(" "))
         # If we find the end of the table
         elif ((not searching) and (line in end_of_table) and (not ignore_next) and (skip_until == 0)) or save_table:
             # If the title is not the same as the last one (ie. a new table), then add the table to the list
@@ -441,36 +428,110 @@ def sk_pubcentre_scrape(driver, expected_pages):
             continue
         else:
             continue
-    
-    # Create the multiindex header for each table
-    for title, table in report_tables.items():
-        if title != "SuspectedDrugToxicityDeaths":
-            cols = table.iloc[0]
-            table.drop(0, inplace=True)
-            table.reset_index(drop=True, inplace=True)
-            table.columns = cols
-            table.columns.name = None
-        else:
-            table.columns = ["Year", "Suspected Deaths"]
-        report_tables[title].columns = pandas.MultiIndex.from_product([[title], table.columns])
-
-    # Save the dataframes to an excel file
-    print("Saving the data to an excel file...")
-    today = datetime.date.today().strftime("%Y%m%d")
-    with pandas.ExcelWriter(os.path.join(output_dir, f"{today}_{date_of_report}_skPubCentre.xlsx")) as writer:
-        for index, table in enumerate(report_tables.values()):
-            table.to_excel(writer, sheet_name=f"Table {index + 1}")
-
-    # Cleanup the raw data file
-    if not dont_delete:
-        os.remove(raw_data_file)
-        print("The raw data has been deleted, and cleanup is complete!")
+    return report_tables
 
 
+def as_lists(frames):
+    """{table key: (column names, rows)} from parse_tables' frames: plain lists, text cells, None
+    where a row is shorter than the widest one."""
+    tables = {}
+    for key, frame in frames.items():
+        rows = [[None if pandas.isna(cell) else str(cell) for cell in row] for row in frame.itertuples(index=False)]
+        tables[key] = (rows[0], rows[1:])
+    return tables
 
 
-# Test code below
+def table_problems(tables):
+    """What would make the workbook unusable by the cleaner: a table it reads that was not found,
+    lost its leading column, has ragged rows, or is far shorter than it has ever been."""
+    problems = []
+    for key, (first_column, fewest_rows) in NEEDED_TABLES.items():
+        if key not in tables:
+            problems.append(f"table '{key}' was not found (the report has: {', '.join(tables) or 'none'})")
+            continue
+        header, rows = tables[key]
+        if not header or header[0] != first_column:
+            problems.append(f"table '{key}' starts with column {header[0] if header else None!r}, expected '{first_column}'")
+        if any(not name for name in header):
+            problems.append(f"table '{key}' has a row wider than its heading")
+        if len(rows) < fewest_rows:
+            problems.append(f"table '{key}' has {len(rows)} rows, expected at least {fewest_rows}")
+        if any(cell is None for row in rows for cell in row[:len(header)]) or any(len(row) < len(header) for row in rows):
+            problems.append(f"table '{key}' has a row with fewer cells than its heading")
+    return problems
+
+
+def sheets_of(tables):
+    """The tables in the workbook layout the cleaner's reader expects (see the top of this file)."""
+    return {f"Table {number}": ((None, key), [[None] + header, []] + [[n] + row for n, row in enumerate(rows)])
+            for number, (key, (header, rows)) in enumerate(tables.items(), start=1)}
+
+
+def read_tables(path):
+    """{table key: (column names, rows)} back from a workbook in that layout, whichever writer made
+    it. Read through calamine, so it works on the web image (the Compare view)."""
+    tables = {}
+    for name, frame in pandas.read_excel(path, engine="calamine", sheet_name=None, header=None, dtype=object).items():
+        if frame.shape[0] < 2 or frame.shape[1] < 2 or pandas.isna(frame.iat[0, 1]):
+            raise ValueError(f"sheet '{name}' has no table title in B1")
+        body = frame.iloc[1:, 1:].dropna(how="all")
+        rows = [[None if pandas.isna(cell) else str(cell) for cell in row] for row in body.itertuples(index=False)]
+        tables[str(frame.iat[0, 1])] = (rows[0], rows[1:])
+    return tables
+
+
+def validate(path):
+    """Tier 1 for an archived or uploaded workbook: the same test the scraper applies. Raises
+    ValueError listing every problem."""
+    problems = table_problems(read_tables(path))
+    if problems:
+        raise ValueError("; ".join(problems))
+
+
+def cells(path):
+    """The tables the cleaner reads, cell by cell, for the Compare view: rows by their label (year
+    and manner of death together where a table has both), columns by name."""
+    out = {}
+    for key, (header, rows) in read_tables(path).items():
+        if key not in NEEDED_TABLES:
+            continue
+        labelled = 2 if len(header) > 1 and header[1] == "MannerOfDeath" else 1
+        out[key] = {(" ".join(str(cell) for cell in row[:labelled]), column): value
+                    for row in rows for column, value in zip(header[labelled:], row[labelled:])}
+    return out
+
+
+def read_pdf_lines(path):
+    """Every line of the report's text, page after page. pypdf is imported here so the module
+    itself imports on the images that do not have it."""
+    from pypdf import PdfReader
+    return [line for page in PdfReader(path).pages for line in page.extract_text().split("\n")]
+
+
+def scrape(ctx):
+    http = _http()
+    format_id, scraped_on = listing(web.get_json(f"{API}/{PRODUCT_ID}", http=http))
+    if ctx.active and ctx.active.scraped_on and scraped_on <= ctx.active.scraped_on:
+        return ScrapeResult.no_new_data(
+            f"Saskatchewan listing last changed {scraped_on}, active version {ctx.active.scraped_on}")
+    raw = os.path.join(ctx.work_dir, "sk_report.pdf")
+    try:
+        web.download(f"{API}/{PRODUCT_ID}/formats/{format_id}/download", raw, http=http)
+        pdf_lines = read_pdf_lines(raw)
+    finally:
+        if os.path.exists(raw):
+            os.remove(raw)
+    data_until = report_date(pdf_lines)
+    tables = as_lists(parse_tables(pdf_lines))
+    problems = table_problems(tables)
+    if problems:
+        raise RuntimeError("Saskatchewan report refused: " + "; ".join(problems))
+    path = os.path.join(ctx.work_dir, f"{scraped_on:%Y%m%d}_{data_until:%Y%m%d}_{KEY}.xlsx")
+    workbook.write_workbook(path, sheets_of(tables))
+    return ScrapeResult.new_data(path, data_until, scraped_on)
+
+
+# Manual run: python -m data_scraping.sources.skPubCentre  (writes into ./output)
 if __name__ == "__main__":
-    driver = start_driver(headless=True)
-    sk_pubcentre_scrape(driver, 26)
-    driver.quit()
+    from data_scraping.context import ScrapeContext
+    print(scrape(ScrapeContext(os.path.join(os.getcwd(), "output"), None, None)))

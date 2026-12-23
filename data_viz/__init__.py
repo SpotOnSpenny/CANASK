@@ -77,6 +77,7 @@ assets.register(
         "js/visualGeneration.js",
         "js/dasExplorer.js",
         "js/confluence.js",
+        "js/municipal.js",
         output="assets/main.js"
     )
 )

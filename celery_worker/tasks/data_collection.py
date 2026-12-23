@@ -74,3 +74,9 @@ def sweep_stuck_runs_task():
 def nightly_report():
     from data_scraping.report import send_nightly_report
     return send_nightly_report()
+
+
+@shared_task
+def source_notifications():
+    from data_scraping.notify import send_source_notifications
+    return send_source_notifications()

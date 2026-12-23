@@ -1,141 +1,146 @@
-# Python Standard Library Imports
-import sys
-import pandas
-import os
-import datetime
+# BC Centre on Substance Use drug checking results (https://drugsense.bccsu.ubc.ca/, the "Results
+# Table" tab): one row per sample people brought in to be checked, 2018 on.
+#
+# The page is a Dash app that sends its whole results table to the browser when it loads, so the
+# table is read from that one response (about 120 MB) instead of paging through it in a browser.
+# Only the columns the page SHOWS are written. The response also carries a per-sample id the table
+# does not display; it is never collected.
+#
+# Columns are matched by the table's own column ids, never by position: the site added a Health
+# Authority column in 2026, which shifted every positional reading by one. A shown column this
+# module does not know is logged and left out; a missing column the cleaner reads refuses the file.
+#
+# Full re-read every time: the source back-fills older visits, so there is no incremental merge.
+# Change check: only the first part of the response is read (the table is newest first) and the
+# run stops there unless its newest visit is later than the version we already hold. A back-fill
+# on its own is therefore picked up with the next new visit date.
+#
+# `scraped_on` is the day of the run (the source publishes no date of its own); "data until" is
+# the newest visit date.
+#
+# No Selenium: plain HTTP, so this module imports on the web image.
 
-# External Dependency Imports
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support import expected_conditions
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.common.exceptions import TimeoutException
-from alive_progress import alive_bar
+# Python Standard Library Imports
+import csv
+import datetime
+import json
+import os
+import re
 
 # Internal Dependency Imports
-sys.dont_write_bytecode = True
-sys.path.append("data_scraping/scraping_utilities")
-from driver import start_driver
-from checkUps import checkup_output
+from data_scraping.context import ScrapeResult
+from data_scraping.scraping_utilities import web
 
-#######################################################################################
-#                                       Notes:                                        #
-# This script is used to scrape the results table from the BC Drug sense website,     #
-# which can be found at https://drugsense.bccsu.ubc.ca/. This data is                 #
-# just in a plain HTML table and so it's easy enough to start up a selenium           #
-# instance, click the "results" tab, and then scrape each row of the table. The       #
-# structure of the scraped data has been formatted to match the existing structure    #
-# of provided monthly DAS data, with the exception of the "spectrometer" column,      #
-# that is 12 separate columns on the DAS sheet (which is really not very efficient!). #
-# Also, the "visit date" column on the website table has been matched to the          #
-# "received date" column on the DAS data, as it seems logical that that would be      #
-# the date that the drug was "discovered" in both sources. There are also additional  #
-# columns on the website table which are NOT present in the DAS data, so it is not    #
-# a one for one match. Instead we'll need to process these later on and decide what   #
-# we'd like to do to consolidate all this data from these different sources. All of   #
-# this consolidating and matching will take place in another script that will process #
-# all the data from different sources at once. TODO: add that script here when done.  #                         
-#                                                                                     #   
-# Before running, the script will also check to see if there's an existing file for   #
-# the bcDrugSense data in the output directory. If there is, it will scrape data      #
-# from the website until it finds that the last 5 rows of scraped data match the      #
-# first 5 rows of the existing data. This way, we don't re-scrape data we already     #
-# have. If there is no existing file, then the script will scrape all the data from   #
-# the table on the website.                                                           #
-#                                                                                     #
-# I'm unsure how relevant this may be to whoever may read this in the future, but we  #
-# also have disabled pycache with the sys.dont_write_bytecode = True line at the top  #
-# under imports. I've done this because it was caching the value for the headless     #
-# driver variable, which kind of takes away from the purpose of having it at all, and #
-# made it more difficult to test by swapping the headless value around. Feel free to  #
-# re-enable it in the future if you find it's needed by commenting that line out!     #
-#######################################################################################
+KEY = "bcDrugSense"
+LAYOUT_URL = "https://drugsense.bccsu.ubc.ca/_dash-layout"
+# table column id -> the file's column name (the names the cleaner has always read).
+COLUMNS = {
+    "visit_date": "Visit Date", "health_authority": "Health Authority", "drug": "Expected Drug",
+    "category": "Category", "colour": "Colour", "texture": "Texture", "FENTANYL": "Fentanyl Strip",
+    "BENZO": "Benzo Strip", "MEDETOMIDINE": "Medetomidine Strip", "LSD": "LSD Strip", "FTIR": "Spectrometer",
+}
+FIELDS = tuple(COLUMNS)
+REQUIRED = ("visit_date", "drug", "category", "colour", "texture", "FENTANYL", "BENZO", "MEDETOMIDINE", "FTIR")
+_ROWS_START = '"data":[{'
+_COLUMNS_START = '"columns":[{'
+_FIRST_VISIT = re.compile(r'"data":\[\{[^{}]*?"visit_date":"(\d{4}-\d{2}-\d{2})"')
+_HEAD_BYTES = 1 << 20
+_MAX_LISTED = 10
 
-# Function to do the actual scraping
-def bc_drugsense_scrape(driver):
-    # Check for any output file in the output directory
-    output_dir, needed_files, existing_files = checkup_output(["bcDrugSense"])
-    # If bcDrugSense is in the needed list, scrape all the data
-    if "bcDrugSense" in needed_files:
-        print("No existing data found. Scraping all data from BCCSU DrugSense website...")
-        scrape_all = True
-    # Otherwise, check the existing data to see how much to scrape
-    else:
-        # If we are not scraping all the data, we need to pull the first 5 rows of the table so we can check it against the website
-        print("A bcDrugSense file was found in the output folder! Scraping new data from the BCCSU DrugSense website...")
-        # Also load the csv so that we can join the new data and old data together
-        existing_data = pandas.read_csv(os.path.join(output_dir, existing_files[0]))
-        data_to_check = existing_data.head(5).fillna("")
-        scrape_all = False
-    # Go to the website
-    driver.get("https://drugsense.bccsu.ubc.ca/")
-    # Click the results tab and wait for it to load
+
+def newest_visit(head):
+    """The newest visit date, from the start of the page's data (the table is newest first).
+    Raises when the table is not where it has always been: reading "unchanged" would skip the
+    source forever."""
+    match = _FIRST_VISIT.search(head)
+    if not match:
+        raise RuntimeError("the DrugSense results table was not found at the start of the page's data")
+    return datetime.date.fromisoformat(match.group(1))
+
+
+def read_table(text):
+    """(shown column ids, records) for the results table inside the page's data. A record is one
+    row's values in FIELDS order (None where the row has none): only the fields this module knows
+    are kept, so the sample id is dropped here and nearly 200,000 rows stay small in memory. The
+    rows are decoded one at a time; the rest of the document (charts, tooltips) is never parsed."""
+    start = text.find(_ROWS_START)
+    if start < 0 or text.find(_ROWS_START, start + 1) >= 0:
+        raise RuntimeError("expected exactly one results table in the page's data")
+    decoder, position, rows = json.JSONDecoder(), start + len('"data":['), []
+    while True:
+        row, position = decoder.raw_decode(text, position)
+        rows.append(tuple(row.get(field) for field in FIELDS))
+        if text[position] != ",":
+            break
+        position += 1
+    at = text.find(_COLUMNS_START, position)
+    if at < 0 or at - position > 200:
+        raise RuntimeError("the results table's column list does not follow its rows")
+    shown, _ = decoder.raw_decode(text, at + len('"columns":'))
+    return [column["id"] for column in shown], rows
+
+
+def tidy(shown, records):
+    """(header, sorted rows, [problem strings], [shown columns left out]). Newest visits first,
+    then every other column, so identical data always produces identical bytes."""
+    missing = [COLUMNS[c] for c in REQUIRED if c not in shown]
+    if missing:
+        return [], [], [f"the results table no longer shows {', '.join(missing)} (it shows: {', '.join(shown)})"], []
+    ids = [column for column in shown if column in COLUMNS]
+    unknown = [column for column in shown if column not in COLUMNS]
+    places = [FIELDS.index(column) for column in ids]
+    date_at = ids.index("visit_date")
+    rows, problems = [], []
+    for record in records:
+        row = tuple("" if record[place] is None else str(record[place]).strip() for place in places)
+        try:
+            datetime.date.fromisoformat(row[date_at])
+        except ValueError:
+            problems.append(f"visit date {row[date_at]!r} is not a date")
+            continue
+        rows.append(row)
+    if not rows:
+        problems.append("the results table has no rows")
+    rows.sort()
+    rows.sort(key=lambda row: row[date_at], reverse=True)
+    return [COLUMNS[column] for column in ids], rows, problems, unknown
+
+
+def scrape(ctx):
+    newest = newest_visit(web.read_start(LAYOUT_URL, _HEAD_BYTES).decode("utf-8", "replace"))
+    if ctx.active and ctx.active.data_until and newest <= ctx.active.data_until:
+        return ScrapeResult.no_new_data(
+            f"newest DrugSense visit is {newest}, active version runs to {ctx.active.data_until}")
+    raw = os.path.join(ctx.work_dir, "drugsense_layout.json")
     try:
-        results_tab = WebDriverWait(driver, 15).until(expected_conditions.presence_of_element_located((By.XPATH, "//a[text()[contains(.,'Results Table')]]")))
-        results_tab.click()
-        WebDriverWait(driver, 10).until(expected_conditions.presence_of_element_located((By.XPATH, "//table[contains(@class, 'cell-table')]/tbody/tr")))
-    except TimeoutException:
-        print("Timed out waiting for page to load")
-    # Collect the current page of the table, and the total number of table pages as elements
-    table_pages = int(WebDriverWait(driver, 10).until(expected_conditions.presence_of_element_located((By.XPATH, "//div[contains(@class, 'last-page')]"))).text)
-    current_page = int(WebDriverWait(driver, 10).until(expected_conditions.presence_of_element_located((By.XPATH, "//div[contains(@class, 'current-page-container')]"))).text)
-    # Instantiate a dataframe that matches the DAS data structure
-    drug_data = pandas.DataFrame(columns=["Visit Date", "Expected Drug", "Category", "Colour", "Texture", "Fentanyl Strip", "Benzo Strip", "Medetomidine Strip", "Spectrometer"])
-    # Loop through each page of the table
-    with alive_bar(len(list(range(0, table_pages))), theme="smooth", title="Collecting pagainated table data...") as bar:
-        while current_page <= table_pages:
-            # Find each table row
-            for row in driver.find_elements(By.XPATH, "//table[contains(@class, 'cell-table')]/tbody/tr"):
-                # if the row contains a "th" element, it's a header row, so skip it
-                if row.find_elements(By.XPATH, "th"):
-                    continue
-                # Otherwise, extract the data from each cell into a dictionary to append to the dataframe
-                data = {
-                    "Visit Date": row.find_elements(By.XPATH, "td")[0].text,
-                    "Expected Drug": row.find_elements(By.XPATH, "td")[1].text,
-                    "Category": row.find_elements(By.XPATH, "td")[2].text,
-                    "Colour": row.find_elements(By.XPATH, "td")[3].text,
-                    "Texture": row.find_elements(By.XPATH, "td")[4].text,
-                    "Fentanyl Strip": row.find_elements(By.XPATH, "td")[5].text,
-                    "Benzo Strip": row.find_elements(By.XPATH, "td")[6].text,
-                    "Medetomidine Strip": row.find_elements(By.XPATH, "td")[7].text,
-                    "Spectrometer": row.find_elements(By.XPATH, "td")[8].text
-                }
-                drug_data = pandas.concat([drug_data, pandas.DataFrame(data, index=[0])], ignore_index=True)
-                # If we are only scraping new data, compare the tail of this data to the head of the existing data
-                if not scrape_all:
-                    if data_to_check.equals(drug_data.tail(5).reset_index(drop=True)):
-                        print("Data matches existing data, stopping the scrape...")
-                        # Remove the last 5 rows that match
-                        drug_data = drug_data[:-5]
-                        # Add the new data to the existing data
-                        drug_data = pandas.concat([drug_data, existing_data], ignore_index=True)
-                        # Break the for loop and move to the else statement below to break the while loop and move to save data
-                        current_page = table_pages
-                        break
-            bar()
-            # If there is another page, click the next button
-            if current_page != table_pages:
-                next_button = driver.find_element(By.XPATH, "//button[contains(@class, 'next-page')]")
-                next_button.click()
-                # Wait until the current page number does not match the previous page number
-                WebDriverWait(driver, 10).until(lambda driver: int(driver.find_element(By.XPATH, "//div[contains(@class, 'current-page-container')]").text) != current_page)
-                current_page = int(driver.find_element(By.XPATH, "//div[contains(@class, 'current-page-container')]").text)
-            # Otherwise, break the loop
-            else:
-                current_page += 1
-    # Check to ensure an output directory exists
-    output_dir = os.path.join(os.getcwd(), "output")
-    if not os.path.exists(output_dir):
-        os.makedirs(output_dir)
-    # Save the dataframe to a csv file
-    date = datetime.datetime.now().strftime("%Y-%m-%d").replace("-", "")
-    data_until = drug_data.iloc[0]["Visit Date"]
-    data_until = datetime.datetime.strptime(data_until, "%Y-%m-%d").strftime("%Y%m%d")
-    drug_data.to_csv(os.path.join(output_dir, f"{date}_{data_until}_bcDrugSense.csv"), index=False)
-    print("Data scraped and saved to csv file in the output directory!")
+        web.download(LAYOUT_URL, raw)
+        with open(raw, encoding="utf-8") as handle:
+            text = handle.read()
+        shown, records = read_table(text)
+        del text
+    finally:
+        if os.path.exists(raw):
+            os.remove(raw)
+    header, rows, problems, unknown = tidy(shown, records)
+    if problems:
+        more = f" (+{len(problems) - _MAX_LISTED} more)" if len(problems) > _MAX_LISTED else ""
+        raise RuntimeError("DrugSense table refused: " + "; ".join(problems[:_MAX_LISTED]) + more)
+    if unknown:
+        ctx.log.warning("%s: the table shows column(s) this scraper does not collect: %s", KEY, ", ".join(unknown))
+    data_until = datetime.date.fromisoformat(rows[0][header.index("Visit Date")])
+    if data_until != newest:
+        # The cheap check reads the first row only, so it is only right while that row is the newest.
+        raise RuntimeError(f"the table is no longer newest first (first row {newest}, newest visit {data_until})")
+    scraped_on = datetime.date.today()
+    path = os.path.join(ctx.work_dir, f"{scraped_on:%Y%m%d}_{data_until:%Y%m%d}_{KEY}.csv")
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows(rows)
+    return ScrapeResult.new_data(path, data_until, scraped_on)
 
-# Test code below
+
+# Manual run: python -m data_scraping.sources.bcDrugSense  (writes into ./output)
 if __name__ == "__main__":
-    driver = start_driver(headless=True)
-    print("driver started!")
-    bc_drugsense_scrape(driver)
+    from data_scraping.context import ScrapeContext
+    print(scrape(ScrapeContext(os.path.join(os.getcwd(), "output"), None, None)))

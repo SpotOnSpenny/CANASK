@@ -52,6 +52,9 @@
                     </div>
                     <!-- The visual's title (HTML, above the figure; see setVisualTitle) -->
                     <h3 id="vis-title" class="vis-title d-none"></h3>
+                    <!-- Which of the chart's periods are not complete yet (see setPartialNote); hidden otherwise.
+                         Renderers that draw their own header carry their own copy inside #vis-div. -->
+                    <p id="vis-partial-note" class="vis-partial-note d-none" role="note"></p>
                     <!-- This is the div where the visualizations will be rendered -->
                     <div id="vis-div" class="">
                         <div class="skeleton skeleton-chart" role="status" aria-label="Loading visualization"></div>

@@ -1,98 +1,109 @@
-# Python Standard Library Imports
-import sys
-import os
-import pandas
-from datetime import datetime
+# Nova Scotia open data: "Numbers and rates of substance-related fatalities in Nova Scotia"
+# (data.novascotia.ca, dataset iu6y-z4n3), read through the portal's own API.
+#
+# The file is the whole table, every published column, cells as text exactly as the portal sends
+# them, rows sorted so identical data always hashes identically. The table is small (about 7,000
+# rows), so it is re-read whole whenever the portal says it changed.
+#
+# Change check: one metadata request per run; rows are pulled only when the portal's "rows
+# updated" date is later than the version we already hold (`scraped_on` is that date, UTC). The
+# portal sometimes re-stamps a table without changing it; the pipeline then finds the file
+# identical and keeps the live version.
+#
+# "Data until" is the first day of the newest month that has an all-substances total, which is
+# how this source has always been dated here.
+#
+# No Selenium: plain HTTP, so this module imports on the web image.
 
-# External Dependency Imports
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support import expected_conditions
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.common.exceptions import TimeoutException
-from sodapy import Socrata
+# Python Standard Library Imports
+import csv
+import datetime
+import os
 
 # Internal Dependency Imports
-sys.dont_write_bytecode = True
-sys.path.append("data_scraping/scraping_utilities")
-from driver import start_driver
-from checkUps import checkup_output
+from data_scraping.context import ScrapeResult
+from data_scraping.scraping_utilities import web
+
+KEY = "nsRatesFatalities"
+DATASET = "iu6y-z4n3"
+PORTAL = "https://data.novascotia.ca"
+PAGE = 5000
+# What the cleaner reads (generate_visuals.v1_ns_rates_fatalities_export_clean) plus the month
+# column the file is dated from. A table without one of these is refused.
+REQUIRED = ("year", "health_zone_of_residence", "quarter", "year_month", "drug_type", "manner_of_death",
+            "sex", "frequency", "rate_per_100_000_population_annualized_for_quarterly_data")
+TOTAL_DRUG_TYPE = "Total - all substances (plus suspect cases)"
 
 
-#######################################################################################
-#                                       Notes:                                        #
-# This file contains the required code to scrape data from the Nova Scotia Numbers    #
-# and Rates of Substance-Related Fatalities Dashboard. Like the mn Substance Harms    #
-# dashboard, this site is just an open data source, that we can also use SODA Py to   #
-# extract the data into a usable format. Again similar to the mnSubstanceHarms file   #
-# we can load the web page and see how many rows there are to see how many we should  #
-# request. We should also add an extra 100 here for good measure.                     #
-#                                                                                     #
-# The data provided by this page is all aggregate data, BUT there is A LOT of it. We  #
-# should be able to use it to compare to other data sources, or at the very least to  #
-# create a more centralized Canada wide aggregate. We may also be able to use it as   #
-# an example of what types of aggregates we should be looking for/generating in other #
-# provinces/Canada-wide.                                                              #
-#######################################################################################
+def rows_updated(view):
+    """The UTC date the table's rows last changed. Raises when the portal reports none."""
+    stamp = view.get("rowsUpdatedAt")
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
+        raise RuntimeError("the Nova Scotia portal reports no 'rows updated' time for the table")
+    return datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).date()
 
-# Function to scrape the data used on the Nova Scotia Numbers and Rates of Substance-Related Fatalities Dashboard
-def ns_ratesfatalities_scrape(driver):
-    # Instantiate a list of URLs and data sources in case we want to add another later on
-    ems_sources = [
-        # Substance Use Patient data, each row = 1 patient and 1 substance    
-        {"source": "nsRatesFatalities",
-        "url": "https://data.novascotia.ca/Health-and-Wellness/Numbers-and-rates-of-substance-related-fatalities-/iu6y-z4n3/about_data",
-        "api_endpoint": "iu6y-z4n3"}
-    ]
-    # Check for the output directory and needed files
-    output_dir, needed_files, existing_files = checkup_output([source["source"] for source in ems_sources])
-    # Instantiate the SODA API client
-    client = Socrata("data.novascotia.ca", None)
-    # Loop through the URLs to collect the data
-    for source in ems_sources:
-        # Go to the URL
-        driver.get(source["url"])
-        # Wait for the page to load, and get the number of rows when it does
-        try:
-            rows = WebDriverWait(driver, 10).until(expected_conditions.presence_of_element_located((By.XPATH, "//dt[contains(text(), 'Rows')]/following-sibling::dd"))).text
-            # At the time of writing, this page only has 5000 some odd rows, and it is displayed as "5,xxx", so we do not need to remove the K and *1000
-            if "K" in rows:
-                limit = int(float(rows.replace("K", "")) * 1000) + 100 # Add 100 to the limit to be safe, in case it's 120 rows that are different or something
-            else:
-                limit = int(rows.replace(",", "")) + 100 # Add 100 to the limit to be safe, in case it's 120 rows that are different or something
-        except TimeoutException:
-            print(f"Timed out waiting for {source['source']} to load.")
-            quit(1)
-        # Check if there's an existing file for this source
-        existing_file = None
-        if source["source"] not in needed_files:
-            existing_file = [file for file in existing_files if source["source"] in file][0]
-            print(f"Existing data found for {source['source']} file. Replacing with new data containing {rows} rows...")
-        # If limit is still none, then we need to request all the data, because there was no existing file in the output directory
-        if existing_file is None:
-            print(f"Output folder exists, but contians no {source['source']} file. Requesting all {rows} rows from API...")
-        # Request the data from the SODA API
-        try:
-            data = client.get(source["api_endpoint"], limit=limit)
-        except Exception as e:
-            print(f"Error requesting data from {source['source']} API: {e}")
-            quit(1)
-        # Convert the data to a pandas dataframe
-        data = pandas.DataFrame.from_records(data)
-        # Collect the current date for filename
-        date = datetime.now().strftime("%Y-%m-%d").replace("-", "")
-        # Pull the data up-to date by parsing date column for most recent entry
-        ns_total_rows = data[data["drug_type"] == "Total - all substances (plus suspect cases)"]
-        up_to_date = ns_total_rows["year_month"].max()
-        up_to_date = up_to_date.split("T")[0].replace("-", "")
-        # Remove the existing file if there is one
-        if existing_file is not None:
-            os.remove(os.path.join(output_dir, existing_file))
-            print(f"Old {source['source']} data removed from output directory!")
-        # Save the data to a csv file in the output directory
-        data.to_csv(os.path.join(output_dir, f"{date}_{up_to_date}_{source['source']}.csv"), index=False)
-        print(f"{source['source']} data saved to output directory!")
 
-# Test code below
+def columns_of(view):
+    """The table's published columns in the portal's order (its ':'-prefixed system fields are
+    not data). Raises when a column the cleaner reads is gone."""
+    columns = [c["fieldName"] for c in view.get("columns", []) if not c["fieldName"].startswith(":")]
+    missing = [column for column in REQUIRED if column not in columns]
+    if missing:
+        raise RuntimeError(f"the Nova Scotia table is missing column(s) {', '.join(missing)} "
+                           f"(it has: {', '.join(columns)})")
+    return columns
+
+
+def fetch_rows():
+    """Every row, paged in a fixed order, checked against the portal's own count."""
+    url = f"{PORTAL}/resource/{DATASET}.json"
+    rows = []
+    while True:
+        page = web.get_json(url, fields={"$limit": PAGE, "$offset": len(rows), "$order": ":id"})
+        rows.extend(page)
+        if len(page) < PAGE:
+            break
+    expected = int(web.get_json(url, fields={"$select": "count(*) as n"})[0]["n"])
+    if len(rows) != expected:
+        raise RuntimeError(f"read {len(rows)} rows but the portal counts {expected}")
+    return rows
+
+
+def tidy(columns, records):
+    """The records as sorted tuples in column order; a field the portal leaves out is empty."""
+    return sorted(tuple("" if record.get(column) is None else str(record[column]) for column in columns)
+                  for record in records)
+
+
+def data_until(columns, rows):
+    """First day of the newest month with an all-substances total."""
+    month_at, drug_at = columns.index("year_month"), columns.index("drug_type")
+    months = [row[month_at][:10] for row in rows if row[drug_at] == TOTAL_DRUG_TYPE and row[month_at]]
+    if not months:
+        raise RuntimeError(f"no monthly rows for '{TOTAL_DRUG_TYPE}': the file cannot be dated")
+    return datetime.date.fromisoformat(max(months))
+
+
+def scrape(ctx):
+    view = web.get_json(f"{PORTAL}/api/views/{DATASET}.json")
+    scraped_on = rows_updated(view)
+    if ctx.active and ctx.active.scraped_on and scraped_on <= ctx.active.scraped_on:
+        return ScrapeResult.no_new_data(
+            f"Nova Scotia table last updated {scraped_on}, active version {ctx.active.scraped_on}")
+    columns = columns_of(view)
+    rows = tidy(columns, fetch_rows())
+    if not rows:
+        raise RuntimeError("the Nova Scotia table returned no rows")
+    until = data_until(columns, rows)
+    path = os.path.join(ctx.work_dir, f"{scraped_on:%Y%m%d}_{until:%Y%m%d}_{KEY}.csv")
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(columns)
+        writer.writerows(rows)
+    return ScrapeResult.new_data(path, until, scraped_on)
+
+
+# Manual run: python -m data_scraping.sources.nsRatesFatalities  (writes into ./output)
 if __name__ == "__main__":
-    driver = start_driver(headless=True)
-    ns_ratesfatalities_scrape(driver)
+    from data_scraping.context import ScrapeContext
+    print(scrape(ScrapeContext(os.path.join(os.getcwd(), "output"), None, None)))

@@ -2,9 +2,13 @@
 import os
 import re
 import datetime
+import unicodedata
 
 # External Dependency Imports
 import pandas
+
+# Internal Dependency Imports
+from data_viz.provinces import PROVINCE_CODES, PROVINCE_LABELS
 
 # Ingests the monthly Health Canada Drug Analysis Service (DAS) workbook from output/ into the
 # dedicated das_* row-level tables (NOT the DataPoints star schema -- the DAS Explorer serves raw
@@ -84,6 +88,21 @@ _DRUG_ID_FIELDS = {
     "item": "Item",
 }
 
+# The legacy layout: how Health Canada wrote the workbook through November 2024. Its `Drug Id`
+# sheet lists a code's legal names, CAS number and schedule but no everyday name or pharmacological
+# class, and through August 2023 there is no `NPS` sheet. It is read only when the caller says the
+# file is one of those months (`legacy_layout(data_until)`), so a CURRENT workbook that loses a
+# sheet or a column still fails loudly. No older layout is expected: this is the last one.
+LEGACY_LAYOUT_ENDS = datetime.date(2024, 12, 1)
+_LEGACY_OPTIONAL_DRUG_ID = ("english_name", "french_name", "pharm_class", "pharm_subclass")
+_LEGACY_OPTIONAL_SHEETS = ("NPS",)
+
+
+def legacy_layout(data_until):
+    """Whether a workbook whose data runs until `data_until` is from the legacy-layout months."""
+    return data_until < LEGACY_LAYOUT_ENDS
+
+
 _DRUG_POSITION_RE = re.compile(r"^Drug ID (\d+)")   # tolerates the source's "Drug ID 14de la drogue" typo
 
 
@@ -103,6 +122,12 @@ def validate_das_workbook(path):
     """Tier-1 structure check for a DAS workbook: parse it exactly as ingest would. _resolve_columns
     raises on any header it can't match, which is the 'missing required column' failure."""
     _parse_workbook(path)
+
+
+def validate_das_history(path, data_until):
+    """The same check for a workbook uploaded as history: a month from the legacy-layout period is
+    read in that layout, any later month exactly as a current file is."""
+    _parse_workbook(path, legacy=legacy_layout(data_until))
 
 
 def find_das_files(explicit=None):
@@ -148,14 +173,17 @@ def _promote_header(grid, first_cell_prefix, sheet):
                      f"in sheet '{sheet}' -- has the workbook format changed?")
 
 
-def _resolve_columns(frame, fields, sheet):
+def _resolve_columns(frame, fields, sheet, optional=()):
     """Map canonical field names to actual column labels by English prefix (case-insensitive);
-    a field's prefix may be a tuple of candidates, tried in order. Raise on any miss."""
+    a field's prefix may be a tuple of candidates, tried in order. Raise on any miss, except for a
+    field in `optional`, which is simply left out of the result."""
     resolved = {}
     for field, prefixes in fields.items():
         candidates = (prefixes,) if isinstance(prefixes, str) else prefixes
         match = next((c for prefix in candidates for c in frame.columns
                      if str(c).lower().startswith(prefix.lower())), None)
+        if match is None and field in optional:
+            continue
         if match is None:
             raise ValueError(f"Sheet '{sheet}' is missing a column starting '{candidates[0]}' "
                              f"(for field '{field}') -- has the workbook format changed?")
@@ -209,26 +237,57 @@ def _float(value):
     return None if pandas.isna(number) else number
 
 
+_NPS_PROVINCE_MAX = 50      # das_nps.province
+
+
+def _plain(text):
+    """Lower-cased, without accents: "Québec" -> "quebec"."""
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch)).casefold().strip()
+
+
+_PROVINCE_CODE_BY_NAME = {_plain(label): PROVINCE_CODES[slug] for slug, label in PROVINCE_LABELS.items()}
+
+
+def _nps_province(value):
+    """The NPS sheet's province as the samples sheets write theirs. The older files type it by
+    hand: a full name ("Ontario", "Québec") becomes its two-letter code, each one in a list of
+    several does, and anything else (a city, "ONT") stays as written. A value the column cannot
+    hold is a refusal, so the file fails its check instead of its publish."""
+    text = _text(value)
+    if text is None:
+        return None
+    text = ", ".join(_PROVINCE_CODE_BY_NAME.get(_plain(part), part.strip()) for part in text.split(","))
+    if len(text) > _NPS_PROVINCE_MAX:
+        raise ValueError(f"Sheet 'NPS' has a province value longer than {_NPS_PROVINCE_MAX} characters: {text[:80]!r}")
+    return text
+
+
 def _chunked(values, size=1000):
     values = list(values)
     for i in range(0, len(values), size):
         yield values[i:i + size]
 
 
-def _parse_workbook(path):
-    """Read the four sheets we ingest and return canonical row dicts (plus per-sample drug hits)."""
-    grids = pandas.read_excel(path, engine="calamine", header=None,
-                              sheet_name=["DAS ID All", "DAS QUANT", "NPS", "Drug Id"])
+def _parse_workbook(path, legacy=False):
+    """Read the four sheets we ingest and return canonical row dicts (plus per-sample drug hits).
+    `legacy`: the file is from the legacy-layout months (see LEGACY_LAYOUT_ENDS), so the columns
+    and the sheet that layout lacks may be absent; a drug code then carries no everyday name or
+    class of its own."""
+    wanted = ["DAS ID All", "DAS QUANT", "NPS", "Drug Id"]
+    if legacy:
+        present = set(pandas.ExcelFile(path, engine="calamine").sheet_names)
+        wanted = [name for name in wanted if name in present or name not in _LEGACY_OPTIONAL_SHEETS]
+    grids = pandas.read_excel(path, engine="calamine", header=None, sheet_name=wanted)
 
     # Drug Id lookup -----------------------------------------------------------------------------
     frame = _promote_header(grids["Drug Id"], "Drug Code", "Drug Id")
-    cols = _resolve_columns(frame, _DRUG_ID_FIELDS, "Drug Id")
+    cols = _resolve_columns(frame, _DRUG_ID_FIELDS, "Drug Id", optional=_LEGACY_OPTIONAL_DRUG_ID if legacy else ())
     drug_codes = {}
     for _, row in frame.iterrows():
         code = _text(row[cols["code"]])
         if code is None:
             continue
-        drug_codes[code] = {field: _text(row[cols[field]]) for field in _DRUG_ID_FIELDS}
+        drug_codes[code] = {field: _text(row[cols[field]]) for field in cols}
         drug_codes[code]["code"] = code
 
     # DAS ID All ---------------------------------------------------------------------------------
@@ -288,9 +347,11 @@ def _parse_workbook(path):
             quant.append(entry)
 
     # NPS ----------------------------------------------------------------------------------------
+    nps = []
+    if "NPS" not in grids:      # a legacy month from before the sheet existed
+        return drug_codes, samples, sample_drugs, quant, nps
     frame = _promote_header(grids["NPS"], "Sample #", "NPS")
     cols = _resolve_columns(frame, _NPS_FIELDS, "NPS")
-    nps = []
     for _, row in frame.iterrows():
         sample_number = _sample_number(row[cols["sample_number"]])
         if sample_number is None:
@@ -300,7 +361,7 @@ def _parse_workbook(path):
             "drug_code": _text(row[cols["drug_code"]]),
             "substance_name": _text(row[cols["substance_name"]]),
             "other_name": _text(row[cols["other_name"]]),
-            "province": _text(row[cols["province"]]),
+            "province": _nps_province(row[cols["province"]]),
             "finding_date": _date(row[cols["finding_date"]]),
             "description": _text(row[cols["description"]]),
         }
@@ -310,13 +371,16 @@ def _parse_workbook(path):
     return drug_codes, samples, sample_drugs, quant, nps
 
 
-def _upsert_das_source(db, DataSources, scraped, data_until):
+def _upsert_das_source(db, DataSources, scraped, data_until, keep_dates=False):
     """Fetch/create the DAS DataSources row (same name the nationalDAS.json manifest uses, so
-    define-visuals and ingest hit one row) and refresh its about/link/scrape-date fields."""
+    define-visuals and ingest hit one row) and refresh its about/link/scrape-date fields.
+    `keep_dates`: the file is history, so the dates the row already carries (the newest data) stay."""
     source = DataSources.query.filter_by(name=DAS_SOURCE_NAME).first() or DataSources(name=DAS_SOURCE_NAME)
     db.session.add(source)
     source.link = DAS_SOURCE_LINK
     source.about = DAS_ABOUT
+    if keep_dates and source.data_until is not None:
+        return
     source.last_updated = datetime.datetime.combine(scraped, datetime.time())
     source.data_until = datetime.datetime.combine(data_until, datetime.time())
     source.last_updated_str = scraped.strftime("%B %d, %Y")
@@ -332,31 +396,66 @@ def clear_das_tables():
         model.query.delete(synchronize_session=False)
 
 
+def build_order(versions):
+    """The order to ingest several workbooks in when building the tables from nothing: the
+    current-layout months oldest first, THEN the legacy-layout months (oldest first, each as
+    history). A legacy month's own drug list has no everyday names, so it must go in after the
+    lists that do: its samples then read "Cocaine", not a code."""
+    return sorted(versions, key=lambda version: (legacy_layout(version[2]), version[2]))
+
+
 def ingest_das(file=None):
     """Parse the DAS workbook(s) in output/ and rewrite their rows into the das_* tables, one
-    transaction per file, oldest first.
+    transaction per file, in `build_order`.
 
     Idempotent per file: incoming sample numbers are deleted then re-inserted (das_sample_drugs
     follows das_samples via FK cascade) and quant/NPS rows are rewritten by source month, so
     overlapping months replace rather than duplicate."""
-    for path, scraped, data_until in find_das_files(file):
+    for path, scraped, data_until in build_order(find_das_files(file)):
         ingest_das_file(path, scraped, data_until)
 
 
-def ingest_das_file(path, scraped, data_until, commit=True):
+def stamp_das_source(scraped, data_until):
+    """Set the DAS source's dates outright (no commit): the end of a replay, whose last file may
+    have been history."""
+    from data_viz import db
+    from data_viz.database.models import DataSources
+    _upsert_das_source(db, DataSources, scraped, data_until)
+
+
+def ingest_das_file(path, scraped, data_until, commit=True, history=False):
     """Ingest a single DAS workbook file, optionally committing the transaction.
 
     When commit=False, uses db.session.flush() instead, leaving the transaction open for
     the caller to manage. This enables orchestration patterns where multiple files are
-    ingested in a single transaction."""
+    ingested in a single transaction.
+
+    `history`: the file is older than data already in the tables, so it fills in its own month and
+    changes nothing a newer file said. A sample a newer month also lists keeps the newer record, a
+    drug code the list already has keeps its names and class, and the source's dates stay where
+    they are. A legacy-layout month is always history. Samples, quantitation and NPS rows end up
+    the same whatever order history files arrive in; a drug code that no newer list has keeps the
+    details of the first history file to list it."""
     from data_viz import db
     from data_viz.database.models import (DasDrugCodes, DasSamples, DasSampleDrugs, DasQuant,
                                           DasNps, DataSources)
 
     source_month = data_until.replace(day=1)
-    print(f"Ingesting {os.path.basename(path)} (data until {data_until.isoformat()})...")
+    legacy = legacy_layout(data_until)
+    history = history or legacy
+    print(f"Ingesting {os.path.basename(path)} (data until {data_until.isoformat()}"
+          f"{', as history' if history else ''})...")
 
-    drug_codes, samples, sample_drugs, quant, nps = _parse_workbook(path)
+    drug_codes, samples, sample_drugs, quant, nps = _parse_workbook(path, legacy=legacy)
+
+    kept_newer = 0
+    if history:
+        for chunk in _chunked(list(samples)):
+            newer = db.session.query(DasSamples.sample_number).filter(
+                DasSamples.sample_number.in_(chunk), DasSamples.source_month > source_month).all()
+            for (sample_number,) in newer:
+                del samples[sample_number], sample_drugs[sample_number]
+                kept_newer += 1
 
     # Any code referenced by a sample sheet but absent from the lookup still needs a row for the FK;
     # a placeholder named after the code keeps the explorer readable until the lookup catches up.
@@ -371,6 +470,9 @@ def ingest_das_file(path, scraped, data_until, commit=True):
         entry["display_name"] = (entry.get("english_name") or code).split(";")[0].strip()[:255] or code
 
     lookup = {code: entry["display_name"] for code, entry in drug_codes.items()}
+    known = dict(db.session.query(DasDrugCodes.code, DasDrugCodes.display_name).all())
+    if history:   # name a substance the way the list already does
+        lookup.update({code: name for code, name in known.items() if name})
     for sample_number, hits in sample_drugs.items():
         samples[sample_number]["drugs_identified"] = (
             "; ".join(lookup[hit["drug_code"]] for hit in hits) or None)
@@ -379,12 +481,13 @@ def ingest_das_file(path, scraped, data_until, commit=True):
 
     try:
         # Drug code lookup: insert new codes, refresh existing ones in place (no deletes -- old
-        # months' rows may reference codes that drop out of a later lookup sheet).
-        existing_codes = {row.code for row in db.session.query(DasDrugCodes.code).all()}
+        # months' rows may reference codes that drop out of a later lookup sheet). History only
+        # adds the codes nothing newer has listed.
         db.session.bulk_insert_mappings(
-            DasDrugCodes, [e for c, e in drug_codes.items() if c not in existing_codes])
-        db.session.bulk_update_mappings(
-            DasDrugCodes, [e for c, e in drug_codes.items() if c in existing_codes])
+            DasDrugCodes, [e for c, e in drug_codes.items() if c not in known])
+        if not history:
+            db.session.bulk_update_mappings(
+                DasDrugCodes, [e for c, e in drug_codes.items() if c in known])
 
         # Replace incoming samples (das_sample_drugs rows follow via the FK's ON DELETE CASCADE).
         for chunk in _chunked(samples.keys()):
@@ -401,7 +504,7 @@ def ingest_das_file(path, scraped, data_until, commit=True):
         DasNps.query.filter(DasNps.source_month == source_month).delete(synchronize_session=False)
         db.session.bulk_insert_mappings(DasNps, nps)
 
-        _upsert_das_source(db, DataSources, scraped, data_until)
+        _upsert_das_source(db, DataSources, scraped, data_until, keep_dates=history)
         if commit:
             db.session.commit()
         else:
@@ -414,4 +517,5 @@ def ingest_das_file(path, scraped, data_until, commit=True):
         raise
 
     print(f"  {len(samples)} samples ({sum(len(h) for h in sample_drugs.values())} drug hits), "
-          f"{len(quant)} quantitation rows, {len(nps)} NPS rows, {len(drug_codes)} drug codes.")
+          f"{len(quant)} quantitation rows, {len(nps)} NPS rows, {len(drug_codes)} drug codes."
+          + (f" {kept_newer} sample(s) left as a newer month has them." if kept_newer else ""))

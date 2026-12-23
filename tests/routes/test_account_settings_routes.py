@@ -81,6 +81,7 @@ class TestTabs:
         login_as(make_user())
         markers = {"info": 'hx-post="/v1/account/username"',
                    "starting-charts": 'id="starting-charts-section"',
+                   "notifications": 'id="account-tab-notifications"',
                    "password": 'hx-post="/v1/account/password"',
                    "sign-ins": "No recent activity"}
         assert set(markers) == {key for key, _, _ in ACCOUNT_TABS}

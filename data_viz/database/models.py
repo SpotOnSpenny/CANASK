@@ -543,6 +543,8 @@ class ScrapeRun(db.Model):
     TRIGGER_UPLOAD = "upload"
     TRIGGER_ROLLBACK = "rollback"
     TRIGGER_BOOTSTRAP = "bootstrap"
+    # An upload of a file OLDER than the live version: published into the history, never live.
+    TRIGGER_HISTORY = "history"
 
     id = db.Column(db.Integer, primary_key = True)
     source_key = db.Column(db.String(64), nullable = False, index = True)
@@ -587,6 +589,28 @@ class SourceSettings(db.Model):
 
     def __repr__(self):
         return f"<SourceSettings {self.source_key}>"
+
+class SourceNotifications(db.Model):
+    """A user's opt-in to the morning "new data is available" email for one source
+    (data_scraping/registry.py key). Set on My account > Notifications. Having a row is not access:
+    the sender re-checks what the user may see every time (data_scraping/notify.py)."""
+    __tablename__ = "source_notifications"
+    __table_args__ = (db.UniqueConstraint("user_id", "source_key", name = "uq_source_notifications_user_source"),)
+
+    id = db.Column(db.Integer, primary_key = True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete = "CASCADE"), nullable = False, index = True)
+    source_key = db.Column(db.String(64), nullable = False)
+    # The newest live version this user has been told about (or that was already live when they
+    # turned the notification on). An email goes out only for a live version with a higher id, and
+    # the marker moves only after the email was accepted, so a failed send is retried next morning.
+    notified_run_id = db.Column(db.Integer, nullable = True)
+    created_at = db.Column(db.DateTime, nullable = False, default = db.func.current_timestamp())
+
+    user = db.relationship("User")
+
+    def __repr__(self):
+        return f"<SourceNotifications user={self.user_id} source={self.source_key}>"
+
 
 class SiteAdminKey(db.Model):
     __tablename__ = "site_admin_key"

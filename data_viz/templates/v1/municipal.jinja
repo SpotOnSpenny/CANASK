@@ -1,0 +1,70 @@
+{# Municipal Reports: one map of Canada that zooms to a province and then a city, with the city's
+   report beside it. static/js/municipal.js draws everything in here from the geometry file and
+   the report API (see muni_config in main.municipal_page); this template is only the frame.
+   Ids are prefixed "muni-" because the script looks them up inside #municipal-page. #}
+<div id="municipal-page" class="muni booting">
+  <div class="stage" id="muni-stage" data-level="canada">
+    <section class="pane" id="muni-pane" aria-live="polite"><div class="pane-inner" id="muni-pane-inner"></div></section>
+
+    <section class="mapcard" aria-label="Map">
+      <div class="map-head">
+        <div class="map-top">
+          <span class="map-title" id="muni-map-title">Canada</span>
+          <label class="follow" id="muni-followbox" hidden><input type="checkbox" id="muni-follow" checked> Follow the report tab</label>
+        </div>
+        <label class="layerpick" id="muni-layerpick" hidden>Shown on the map
+          <select id="muni-layer"></select>
+        </label>
+        <div class="mapopts" id="muni-mapopts" hidden>
+          <div class="mopt">
+            <span class="tool-label" id="muni-period-label">Period</span>
+            <select id="muni-period" aria-labelledby="muni-period-label" hidden></select>
+            <span class="period-fixed" id="muni-periodfixed" hidden></span>
+          </div>
+          <div class="mopt" id="muni-basisbox" hidden>
+            <span class="tool-label">Show as</span>
+            <div id="muni-basis"></div>
+          </div>
+        </div>
+      </div>
+      <div class="mapbox" id="muni-mapbox">
+        <svg id="muni-map" role="img" aria-label="Map of Canada. Use the list beside the map to choose a place.">
+          <defs>
+            <pattern id="muni-hatch" patternUnits="userSpaceOnUse" width="6" height="6">
+              <rect width="6" height="6" fill="var(--c-surface-3)"/>
+              <path d="M-1,7 L7,-1" stroke="var(--c-border-strong)" stroke-width="1.2"/>
+            </pattern>
+            {# the stretch of a time chart its source has not published yet (used by every chart) #}
+            <pattern id="muni-pending-hatch" patternUnits="userSpaceOnUse" width="7" height="7">
+              <path d="M-1,8 L8,-1" stroke="var(--c-border-strong)" stroke-width="1"/>
+            </pattern>
+          </defs>
+          <g id="muni-world"><g id="muni-provs"></g><g id="muni-hoods" opacity="0"></g></g>
+        </svg>
+        <div class="markers" id="muni-markers"></div>
+        <div class="mapctl" id="muni-mapctl" hidden>
+          <div class="zoombtns" role="group" aria-label="Zoom">
+            <button type="button" id="muni-zin" aria-label="Zoom in" title="Zoom in">+</button>
+            <button type="button" id="muni-zout" aria-label="Zoom out" title="Zoom out">&minus;</button>
+          </div>
+          <div class="seg extent" role="group" aria-label="Zoom to">
+            <button type="button" data-extent="central" aria-pressed="true" title="Zoom in to the centre of the city"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M7 5v4M5 7h4"/></svg>Central</button>
+            <button type="button" data-extent="whole" aria-pressed="false" title="Zoom out to the whole city"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M5 7h4"/></svg>Whole city</button>
+          </div>
+        </div>
+        <div class="maptip" id="muni-maptip" role="status"></div>
+      </div>
+      <div class="map-foot" id="muni-map-foot" hidden>
+        <div class="legend" id="muni-legend"></div>
+        <div class="picked" id="muni-picked"></div>
+        <details class="ranked" id="muni-ranked"><summary>Neighbourhoods ranked</summary><ol id="muni-ranklist"></ol></details>
+      </div>
+    </section>
+  </div>
+</div>
+<script type="text/javascript">
+(function () {
+    function boot() { initMunicipal({{ muni_config | tojson }}); }
+    if (document.readyState === "loading") { document.addEventListener("DOMContentLoaded", boot); } else { boot(); }
+})();
+</script>

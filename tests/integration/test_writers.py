@@ -261,6 +261,35 @@ class TestScopedRewrite:
         by_geo = {p.geo: p.data_value for p in _points_for(source.id)}
         assert by_geo == {"Sask||New Spelling": 6.0, "Sask||Other Site": 7.0}
 
+    def test_retire_geos_like_deletes_a_family_of_geos_it_cannot_name(self, db_session):
+        """The drug checking facts were once keyed "Province||Site". The cleaner now emits one
+        fact per province and claims every old composite of ITS source for deletion, whatever
+        the sites were called; another source's rows with the same shape are left alone."""
+        source, other_source = make_data_source(), make_data_source()
+        visual = make_visual(metric="samples", geo_type="sample_province",
+                             data_source=source, province=unique("prov"))
+        first = FactWriter(db, MODELS)
+        first.point(source.id, "site", "Alberta||Site A", "2024-01", "samples", "counts", value=5,
+                    time_frame_type="month")
+        first.point(source.id, "site", "Quebec||Site B", "2024-01", "samples", "counts", value=7,
+                    time_frame_type="month")
+        first.point(source.id, "site", "Quebec||Site C", "2024-01", "samples", "counts", value=2,
+                    time_frame_type="month")
+        first.point(other_source.id, "site", "Quebec||Site B", "2024-01", "samples", "counts", value=9,
+                    time_frame_type="month")
+        first.finish()
+
+        for value in (5, 6):   # the second run finds nothing left to retire -- harmless
+            run = FactWriter(db, MODELS)
+            vw = run.visual(visual.province, visual.name)
+            vw.retire_geos_like("%||%")
+            vw.fact("Alberta", "2024-01", value, time_frame_type="month")
+            vw.fact("Quebec", "2024-01", 9, time_frame_type="month")
+            run.finish()
+            by_geo = {p.geo: p.data_value for p in _points_for(source.id)}
+            assert by_geo == {"Alberta": float(value), "Quebec": 9.0}
+        assert [(p.geo, p.data_value) for p in _points_for(other_source.id)] == [("Quebec||Site B", 9.0)]
+
     def test_finish_refreshes_touched_visuals_predicates(self, db_session):
         source = make_data_source()
         visual = make_visual(metric="deaths", geo_type="province",

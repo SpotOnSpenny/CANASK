@@ -6,6 +6,7 @@ import contextvars
 import datetime
 import logging
 import re
+import unicodedata
 
 # External Dependency Imports
 import pandas
@@ -138,7 +139,7 @@ def filter_data(data: dict, find_these: list, exact_match: bool = False):
 # The drug-checking feed is hand-entered across sites in English and French. The original CSV export
 # lost its accents upstream (é/ï arrived as the U+FFFD replacement char "�" in drug names, a literal
 # "?" in site names) while the harmonized Cycle-2 workbook carries them properly, so one drug/
-# category/site shows up under several spellings. These maps fold every observed variant onto a
+# category shows up under several spellings. These maps fold every observed variant onto a
 # single canonical label before grouping, so the treemap doesn't split a drug across near-duplicate
 # nodes; anything unmapped falls through as its trimmed original (a new value surfaces rather than
 # silently vanishing). Extend the maps as new spellings appear.
@@ -219,20 +220,43 @@ _DRUGCHECK_DRUG_CANON = {
     "lisdexamfétamine (vyvanse)": "Lisdexamfetamine",
     "Complément alimentaire": "Dietary supplement",
 }
-_DRUGCHECK_SITE_CANON = {
-    # The workbook's macron spelling is the organization's actual name; fold the CSV mojibake and
-    # the earlier diaeresis guess onto it.
-    "N?wo Y?tina Friendship Centre": "Nēwo Yōtina Friendship Centre",
-    "Nïwo Yëtina Friendship Centre": "Nēwo Yōtina Friendship Centre",
-}
-# Geo composites earlier runs emitted under since-retired spellings. FactWriter.finish() only
-# deletes (source, geo) pairs the current run re-emits, so a rename strands the old rows and the
-# site double-counts -- retire_geo() claims these for deletion every run (idempotent). Add the
-# old composite here whenever a _DRUGCHECK_SITE_CANON entry retires a spelling that ever shipped.
-_DRUGCHECK_RETIRED_GEOS = {
-    "Saskatchewan||Nïwo Yëtina Friendship Centre",
-    "Saskatchewan||N?wo Y?tina Friendship Centre",
-}
+# --- Sites: never published, and one withheld altogether ------------------------------------
+#
+# No drug-checking fact is keyed by site. A site-level figure is small enough to point at the
+# people who brought the samples in, so every chart's facts are added up per PROVINCE here, on the
+# server: the site/organization name is read only to decide whether a row is counted, and never
+# reaches DataPoints, the province API or the browser. (Until 2026-12 the facts were keyed
+# "Province||Site" and the charts offered a Site filter; _DRUGCHECK_SITE_GEO_PATTERN is how a
+# rebuild finds and deletes those old rows.)
+#
+# A site whose name contains one of these fragments is left out of every chart: its rows are
+# dropped in _drugcheck_load before anything is counted. Today that is the Nēwo Yōtina Friendship
+# Centre (Saskatchewan): it is Indigenous data, and how it may be held and shown is still being
+# discussed with its owners. Matched on a fragment of the accent-less, lower-cased name, not the
+# exact spelling, because the name has already arrived three ways ("Nēwo Yōtina", "Nïwo Yëtina",
+# the CSV export's "N?wo Y?tina") and a fourth must not slip through. Lifting this is a reviewed
+# code change. The rows are still in the uploaded workbook itself (the archive, and Compare /
+# Download on the Data Updates page).
+_DRUGCHECK_WITHHELD_SITE_FRAGMENTS = ("friendship centre", "friendship center")
+_DRUGCHECK_SITE_GEO_PATTERN = "%||%"
+
+
+def _drugcheck_site_withheld(site):
+    """True when a Site/Organization cell names a site that is left out of every chart."""
+    if not isinstance(site, str):
+        return False
+    plain = "".join(ch for ch in unicodedata.normalize("NFKD", site) if not unicodedata.combining(ch))
+    plain = " ".join(plain.casefold().split())
+    return any(fragment in plain for fragment in _DRUGCHECK_WITHHELD_SITE_FRAGMENTS)
+
+
+def _drugcheck_drop_withheld_sites(df):
+    """The frame without the rows of a withheld site (see _DRUGCHECK_WITHHELD_SITE_FRAGMENTS)."""
+    withheld = df["Site/Organization"].map(_drugcheck_site_withheld)
+    if withheld.any():
+        print(f"  ! {int(withheld.sum())} drugChecking row(s) left out: the site is withheld "
+              f"from every chart")
+    return df[~withheld].copy()
 
 # --- Expected-vs-actual classification (the stacked horizontal bar visual) -------------------
 #
@@ -434,7 +458,8 @@ def _drugcheck_load():
     """Pull the harmonized drug-checking workbook and return (pulled, df) with every fix both
     drug-checking visuals depend on already applied: normalized headers (with the Cycle-2
     "Drug Category (1)" rename folded back to the original "Expected Drug Category (1)"), every
-    string cell trimmed, the shifted Cycle-1 rows repaired, provinces canonicalized, and a
+    string cell trimmed, the shifted Cycle-1 rows repaired, the rows of a withheld site dropped
+    (after the shift repair, so the site cell is the real one), provinces canonicalized, and a
     "YYYY-MM" `_month` key parsed from the mixed string/datetime "Visit Date" cells."""
     pulled = pull_data(["drugChecking"])["drugChecking"]
     # The raw headers carry stray leading/trailing and double spaces (e.g. "Visit Date ",
@@ -444,6 +469,7 @@ def _drugcheck_load():
     df = df.map(lambda cell: cell.strip() if isinstance(cell, str) else cell)
     df = _drugcheck_repair_shifted(df)
     df = _drugcheck_canon_strip_readings(df)
+    df = _drugcheck_drop_withheld_sites(df)
     # Province arrives both abbreviated and spelled out; canonicalize known abbreviations so the
     # Province dropdown groups them as one (extend this map as new provinces appear).
     df["Province"] = df["Province"].replace({"Sask": "Saskatchewan"})
@@ -481,39 +507,37 @@ def _drugcheck_months(visit_dates):
 
 def _emit_drugcheck_treemap(v, df):
     # Drop rows missing any grouping key first (so the replaces below never hit NaN), then
-    # canonicalize the three label columns onto their stable forms (see the maps above). The
+    # canonicalize the label columns onto their stable forms (see the maps above). The
     # "sans objet" rows are dropped outright -- they carry no substance to place in the tree.
+    # A row with no site is still dropped, as it always was: it cannot be told apart from a
+    # withheld site's, and the counts stay what they were when the facts were keyed by site.
     df = df.dropna(
         subset=["Site/Organization", "Province", "Expected Drug Category (1)", "Expected Drug (1)"]).copy()
-    df["Site/Organization"] = df["Site/Organization"].replace(_DRUGCHECK_SITE_CANON)
     df = df[~df["Expected Drug Category (1)"].isin(_DRUGCHECK_DROP_CATEGORIES)]
     df["Expected Drug Category (1)"] = df["Expected Drug Category (1)"].replace(_DRUGCHECK_CATEGORY_CANON)
     df["Expected Drug (1)"] = df["Expected Drug (1)"].replace(_DRUGCHECK_DRUG_CANON)
     df = df[df["_month"].notna()]
-    # Geo levels ordered broad -> narrow ("Province||Site") so the client's cascade is Province then
-    # Site; matches manifest geo_levels=["Province", "Site/Organization"]. Types (metric/geo_type/
-    # dimension*) come from the Visuals row via the writer -- cleaning only supplies values.
-    for (prov, site), site_df in df.groupby(["Province", "Site/Organization"]):
-        geo = f"{prov}||{site}"
-        counts = site_df.groupby(["_month", "Expected Drug Category (1)", "Expected Drug (1)"]).size()
-        for (month, category, drug), n in counts.items():
-            v.fact(geo, month, int(n), dimension=category, dimension2=drug, time_frame_type="month")
+    # One geo level, the province (manifest geo_levels=["Province"]); never the site (see "Sites"
+    # above). Types (metric/geo_type/dimension*) come from the Visuals row via the writer --
+    # cleaning only supplies values.
+    counts = df.groupby(["Province", "_month", "Expected Drug Category (1)", "Expected Drug (1)"]).size()
+    for (prov, month, category, drug), n in counts.items():
+        v.fact(prov, month, int(n), dimension=category, dimension2=drug, time_frame_type="month")
 
 
 def _emit_drugcheck_expected_actual(v, df):
     # Per-sample expected-vs-actual classification (see classify_drugcheck_sample); emits counts
-    # keyed by (Province||Site, month, expected drug, outcome). Missing outcomes are simply absent
+    # keyed by (province, month, expected drug, outcome). Missing outcomes are simply absent
     # -- the client treats them as zero.
     df = df.dropna(subset=["Site/Organization", "Province", "Expected Drug (1)"]).copy()
     df = df[df["_month"].notna()]
-    df["Site/Organization"] = df["Site/Organization"].replace(_DRUGCHECK_SITE_CANON)
     counts = {}
     for row in df.to_dict("records"):
         classified = classify_drugcheck_sample(row)
         if classified is None:
             continue
         target, outcome = classified
-        key = (f"{row['Province']}||{row['Site/Organization']}", row["_month"], target, outcome)
+        key = (row["Province"], row["_month"], target, outcome)
         counts[key] = counts.get(key, 0) + 1
     for (geo, month, target, outcome), n in counts.items():
         v.fact(geo, month, n, dimension=target, dimension2=outcome, time_frame_type="month")
@@ -525,7 +549,7 @@ def _emit_drugcheck_expected_actual(v, df):
 
 
 def _emit_drugcheck_found_substances(v, df):
-    """"What's in the Sample?": per (Province||Site, period, expected drug) the number of samples
+    """"What's in the Sample?": per (province, period, expected drug) the number of samples
     checked ("__total__"), the number containing ANY substance of each crosswalk group
     ("<group>|__any__" -- a sample with two benzos counts once), the number containing each
     substance ("<group>|<label>") and, per detection method, the number in which that method found
@@ -535,7 +559,6 @@ def _emit_drugcheck_found_substances(v, df):
     the selected geos)."""
     df = df.dropna(subset=["Site/Organization", "Province", "Expected Drug (1)"]).copy()
     df = df[df["_month"].notna()]
-    df["Site/Organization"] = df["Site/Organization"].replace(_DRUGCHECK_SITE_CANON)
     df["Expected Drug (1)"] = df["Expected Drug (1)"].replace(_DRUGCHECK_DRUG_CANON)
     counts = {}   # (geo, period, grain, expected, key) -> n samples
 
@@ -544,7 +567,7 @@ def _emit_drugcheck_found_substances(v, df):
         counts[k] = counts.get(k, 0) + 1
 
     for row in df.to_dict("records"):
-        geo = f"{row['Province']}||{row['Site/Organization']}"
+        geo = row["Province"]
         expected = row["Expected Drug (1)"]
         by_method = _drugcheck_found_substances_by_method(row)
         found = {(group, label) for group, label, _ in by_method}
@@ -566,10 +589,12 @@ def _emit_drugcheck_found_substances(v, df):
 def v1_drugchecking_export_clean(writer, province):
     # Pan-Canadian drug-checking harmonized data: one row per checked sample, spanning provinces.
     # New-style cleaner -- emits straight to the writer, no intermediate block dict. `province` is
-    # the target scope key ("canada"); the per-sample Province lives in the geo composite. Two
+    # the target scope key ("canada"); the per-sample Province is each fact's geo. Three
     # visuals share one load: the category_treemap (Category -> Expected Drug), the
     # expected-vs-actual stacked bar and the found-substance trend lines; each is skipped
-    # independently if undefined (the writer already warned -- run `define-visuals`).
+    # independently if undefined (the writer already warned -- run `define-visuals`). Every one
+    # claims the old site-keyed facts for deletion (retire_geos_like), so a rebuild leaves no
+    # "Province||Site" row behind, whichever of the three are defined.
     pulled, df = _drugcheck_load()
     source = {
         "name": "Pan-Canadian Drug Checking Data Harmonization",
@@ -585,20 +610,17 @@ To find out more about drug checking, and the CCSA's Drug Checking working group
     v_treemap = writer.visual(province, "checked_samples_by_expected_drug")
     if v_treemap is not None:
         v_treemap.use_source(source)
-        for geo in _DRUGCHECK_RETIRED_GEOS:
-            v_treemap.retire_geo(geo)
+        v_treemap.retire_geos_like(_DRUGCHECK_SITE_GEO_PATTERN)
         _emit_drugcheck_treemap(v_treemap, df)
     v_expected = writer.visual(province, "expected_vs_actual_samples")
     if v_expected is not None:
         v_expected.use_source(source)
-        for geo in _DRUGCHECK_RETIRED_GEOS:   # set-deduped with the treemap's claims
-            v_expected.retire_geo(geo)
+        v_expected.retire_geos_like(_DRUGCHECK_SITE_GEO_PATTERN)   # set-deduped with the treemap's claims
         _emit_drugcheck_expected_actual(v_expected, df)
     v_found = writer.visual(province, "substances_found_by_expected_drug")
     if v_found is not None:
         v_found.use_source(source)
-        for geo in _DRUGCHECK_RETIRED_GEOS:
-            v_found.retire_geo(geo)
+        v_found.retire_geos_like(_DRUGCHECK_SITE_GEO_PATTERN)
         _drugcheck_reset_unmapped()
         _emit_drugcheck_found_substances(v_found, df)
         unmapped = _drugcheck_unmapped_tokens()
@@ -1604,11 +1626,40 @@ TIME_FRAME_TYPE = "year"
 # The canonical period-key format per grain. FactWriter.point enforces it, so a key and its grain tag can
 # never disagree (a year-tagged "2025-04" would land in the province page's year bucket, interleaved
 # with the real years, while Confluence 400s on it).
+_MONTH_KEY = r"\d{4}-(0[1-9]|1[0-2])"
+_WINDOW_END = rf"(\d{{4}}|{_MONTH_KEY})"
 TIME_FRAME_PATTERNS = {
     "year": re.compile(r"\d{4}"),
     "quarter": re.compile(r"\d{4}-Q[1-4]"),
-    "month": re.compile(r"\d{4}-(0[1-9]|1[0-2])"),
+    "month": re.compile(_MONTH_KEY),
+    # A week is named by the Monday it starts on ("2026-11-16"), which is how the weekly sources
+    # publish it. ISO week numbers were not used: their year differs from the calendar year around
+    # January 1.
+    "week": re.compile(_MONTH_KEY + r"-(0[1-9]|[12]\d|3[01])"),
+    # One figure for a span the source does not break down ("2021/2025", "2025-11/2026-10": first
+    # and last year or month, both included). Never a point on a time axis.
+    "window": re.compile(rf"{_WINDOW_END}/{_WINDOW_END}"),
 }
+
+
+def period_key_problem(time_frame, time_frame_type):
+    """Why `time_frame` is not the canonical key for its grain, or None when it is."""
+    key = str(time_frame)
+    pattern = TIME_FRAME_PATTERNS.get(time_frame_type)
+    if pattern is None or not pattern.fullmatch(key):
+        return f"time_frame {time_frame!r} is not a valid {time_frame_type!r} period key"
+    if time_frame_type == "week":
+        try:
+            day = datetime.date.fromisoformat(key)
+        except ValueError:
+            return f"time_frame {time_frame!r} is not a date"
+        if day.weekday() != 0:
+            return f"week {time_frame!r} does not start on a Monday"
+    if time_frame_type == "window":
+        first, last = key.split("/")
+        if len(first) != len(last) or first > last:
+            return f"window {time_frame!r} must run from an earlier period to a later one of the same kind"
+    return None
 ADDITIONAL_DIM_TYPE = "additional_label"   # tags a table-only total row in dimension2
 
 
@@ -1669,9 +1720,9 @@ class FactWriter:
         """Buffer one DataPoints row (dedup by natural key) and record its (source, geo) territory.
         Raises ValueError when `time_frame` isn't the canonical key for `time_frame_type`
         (TIME_FRAME_PATTERNS) -- a format drift fails the rebuild instead of mis-bucketing facts."""
-        pattern = TIME_FRAME_PATTERNS.get(time_frame_type)
-        if pattern is None or not pattern.fullmatch(str(time_frame)):
-            raise ValueError(f"time_frame {time_frame!r} is not a valid {time_frame_type!r} period key")
+        problem = period_key_problem(time_frame, time_frame_type)
+        if problem:
+            raise ValueError(problem)
         key = (source_id, geo_type, geo, str(time_frame), metric, data_type,
                dim_type, dim_val, dim2_type, dim2_val)
         if key in self._points:
@@ -1768,6 +1819,17 @@ class VisualWriter:
         self.writer._territory.add((self.source_id, geo))
         return self
 
+    def retire_geos_like(self, pattern):
+        """retire_geo() for every geo this source now holds that matches the SQL LIKE `pattern`:
+        for a cleaner that stopped emitting a whole family of geos whose names it cannot list
+        (the drug-checking facts were once keyed "Province||Site"). Idempotent."""
+        P = self.writer.DataPoints
+        rows = (self.writer.db.session.query(P.geo)
+                .filter(P.data_source_id == self.source_id, P.geo.like(pattern)).distinct())
+        for (geo,) in rows:
+            self.retire_geo(geo)
+        return self
+
     def options(self, opts):
         """Set this visual's presentation options (titles / axis / table labels) at gen-visuals
         time, merged over the Visuals row's visual_options (so a gen-time title can't wipe
@@ -1801,6 +1863,17 @@ class VisualWriter:
             # by this dimension value -- e.g. opioid vs stimulant harms-by-type. Record the values this
             # visual actually emits so the read path scopes to its own slice instead of pulling both.
             self.writer.predicate(v.id, "dimension", dimension)
+
+    def measure(self, metric, geo_type, geo, time_frame, value, *, time_frame_type, data_type="counts",
+                dimension=(None, None), dimension2=(None, None)):
+        """One fact of a REPORT visual: a visual whose Visuals row has no metric of its own because
+        its page draws many measures (the municipal report). The metric and geo type are named here
+        instead of read from the row, and the fact goes under the source last given to
+        use_source(). `dimension` / `dimension2` are (type, value) for a fact that is one part of a
+        split (age group, gender). No predicate is written and no grain recorded: a report page
+        selects its facts by metric, and the province page never draws one."""
+        self.writer.point(self.source_id, geo_type, geo, time_frame, metric, data_type,
+                          *dimension, *dimension2, value=value, time_frame_type=time_frame_type)
 
     def additional(self, geo, time_frame, label, value, *, time_frame_type=None):
         """A table-only total row: one additional_rows fact + its additional_metric predicate."""
@@ -1969,6 +2042,23 @@ for _national_province in NATIONAL_PROVINCES:
     V1_DIRECT.setdefault(_national_province, v1_national_export_clean)
 
 
+def _v1_ottawa_export_clean(writer, target):
+    # The municipal report's cleaner lives in its own module, which imports this one.
+    from data_viz.municipal_cleaners import v1_ottawa_export_clean
+    v1_ottawa_export_clean(writer, target)
+
+
+V1_DIRECT["ottawa"] = _v1_ottawa_export_clean   # a city, not a province: the municipal report
+
+
+def _v1_winnipeg_export_clean(writer, target):
+    from data_viz.municipal_cleaners import v1_winnipeg_export_clean
+    v1_winnipeg_export_clean(writer, target)
+
+
+V1_DIRECT["winnipeg"] = _v1_winnipeg_export_clean
+
+
 # Which source files each target's cleaner reads (the filename tokens pull_data() matches). The scrape
 # pipeline materializes exactly the union of these for the targets it rebuilds, so a cleaner that reads
 # an undeclared source fails loudly in tests/unit/test_scrape_registry.py::TestTargetSourcesCoverage.
@@ -1982,9 +2072,24 @@ TARGET_SOURCES = {
     "ontario": _NATIONAL_SOURCES + ("onODPRN",),
     "nova-scotia": _NATIONAL_SOURCES + ("nsRatesFatalities",),
     "saskatchewan": _NATIONAL_SOURCES + ("skPubCentre",),
+    # The police call list (onOttawaPolice) is collected but not shown, so nothing reads it.
+    "ottawa": ("onOttawaPublicHealth", "onOttawaOpenData", "onOttawaParamedic"),
+    "winnipeg": ("mbWinnipegOpenData", "mbHarmsReport"),
 }
 for _national_province in NATIONAL_PROVINCES:
     TARGET_SOURCES.setdefault(_national_province, _NATIONAL_SOURCES)
+
+
+# Targets whose sources feed separate figures: their cleaner writes whichever files are present, so
+# a publish rebuilds with the sources that have a version instead of failing until all of them do.
+SEPARABLE_TARGETS = frozenset({"ottawa", "winnipeg"})
+
+
+def may_be_missing(source_key, targets):
+    """Whether a rebuild of `targets` can go ahead without a file for `source_key`: only when every
+    one of them that reads it is separable."""
+    readers = [target for target in targets if source_key in TARGET_SOURCES[target]]
+    return bool(readers) and all(target in SEPARABLE_TARGETS for target in readers)
 
 
 def targets_for_source(source_key):

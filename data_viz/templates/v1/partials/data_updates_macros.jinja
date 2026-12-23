@@ -1,0 +1,24 @@
+{# Shared wording and pills for the Data Updates pages. The pills are the site's own
+   (`badge bg-*`, as on User / Invite Management and the Feedback inbox): green = live and fine,
+   amber = waiting on a person, red = went wrong or was thrown away, grey = nothing happened. No blue: the old page's
+   "held" pill used Bootstrap's `text-bg-info`, a colour no other status on the site uses. #}
+
+{% macro status_pill(status) -%}
+  {%- set tone = {"published": "bg-success", "held": "bg-warning text-dark", "rejected": "bg-danger",
+                  "failed": "bg-danger", "publish_failed": "bg-danger", "discarded": "bg-danger"}.get(status, "bg-secondary") -%}
+  {%- if status in ("validating", "running") -%}
+  <span class="du-inflight"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span> {{ du_status_labels[status] }}…</span>
+  {%- else -%}
+  <span class="badge {{ tone }}">{{ du_status_labels.get(status, status) }}</span>
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro check_pill(level) -%}
+  {%- set look = {"pass": ("Passed", "bg-success"), "warn": ("Warning", "bg-warning text-dark"),
+                  "fail": ("Failed", "bg-danger"), "notice": ("Note", "bg-secondary")}.get(level, (level, "bg-secondary")) -%}
+  <span class="badge {{ look[1] }}">{{ look[0] }}</span>
+{%- endmacro %}
+
+{% macro day(value) -%}
+  {{ value.strftime("%b %-d, %Y") if value else "—" }}
+{%- endmacro %}

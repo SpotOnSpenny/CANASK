@@ -1,0 +1,26 @@
+{# The morning "new data is available" email (data_scraping/notify.py). One per user, only for the
+   sources they follow and may still see. Autoescaping is on: every value below is escaped. #}
+<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2937;max-width:560px">
+  <h2 style="margin:0 0 4px;font-size:18px;color:#0f172a">New data on CANASK</h2>
+  <p style="margin:0 0 20px;color:#475569">
+    {% if updates|length == 1 %}A data source you follow has been updated.{% else %}{{ updates|length }} data sources you follow have been updated.{% endif %}
+  </p>
+  {% for u in updates %}
+  <div style="margin:0 0 16px;padding:14px 16px;border:1px solid #e2e8f0;border-radius:8px">
+    <div style="font-weight:bold;color:#0f172a">{{ u.label }}</div>
+    <div style="color:#475569;font-size:13px">{{ u.provider }}</div>
+    {% if u.data_until %}
+    <div style="margin-top:8px">Data now runs until <b>{{ u.data_until.strftime("%B %-d, %Y") }}</b>{% if u.was and u.was != u.data_until %} (it was {{ u.was.strftime("%B %-d, %Y") }}){% endif %}.</div>
+    {% endif %}
+    {% if u.pages %}
+    <div style="margin-top:8px">See it on:
+      {% for label, url in u.pages %}<a href="{{ url }}" style="color:#b85c00">{{ label }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  {% endfor %}
+  <p style="margin:20px 0 0;color:#64748b;font-size:13px">
+    You are getting this because you turned on new-data emails for {{ "this source" if updates|length == 1 else "these sources" }}.
+    Change which sources you follow under <a href="{{ settings_url }}" style="color:#b85c00">My account &rsaquo; Notifications</a>.
+  </p>
+</div>

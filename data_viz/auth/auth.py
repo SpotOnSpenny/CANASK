@@ -2072,6 +2072,7 @@ def starting_view(page):
 ACCOUNT_TABS = (
     ("info", "Account info", "v1/partials/account_info.jinja"),
     ("starting-charts", "Starting charts", "v1/partials/starting_charts_section.jinja"),
+    ("notifications", "Notifications", "v1/partials/account_notifications.jinja"),
     ("password", "Password", "v1/partials/account_password.jinja"),
     ("sign-ins", "Sign-in activity", "v1/partials/account_sign_ins.jinja"),
 )
@@ -2137,6 +2138,14 @@ def _account_context(tab):
                                   .join(Groups, Groups.id == UserGroups.group_id).order_by(Groups.name).all())
     elif tab == "starting-charts":
         context.update(_starting_charts_context())
+    elif tab == "notifications":
+        from data_scraping import notify   # lazy: the scrape pipeline is not needed to sign in
+        followed = notify.followed_keys(current_user)
+        sources = notify.followable_sources(current_user)
+        for source in sources:
+            source["following"] = source["key"] in followed
+        context["notification_sources"] = sources
+        context["following_count"] = sum(1 for source in sources if source["following"])
     elif tab == "sign-ins":
         rows = (UserActivity.query.filter(UserActivity.user_id == current_user.id,
                                           UserActivity.activity_type.in_(ACCOUNT_ACTIVITY_TYPES))
@@ -2162,10 +2171,62 @@ def _render_account(tab):
 def account(tab = "info"):
     """"My account" for the signed-in user: "info" (who they are and their groups, with the
     username and email forms; roles are changed by a group's managers on User Management),
-    "starting-charts", "password" and "sign-ins"."""
+    "starting-charts", "notifications", "password" and "sign-ins"."""
     if tab not in ACCOUNT_TAB_PARTIALS:
         return redirect(url_for("auth.account"))
     return _render_account(tab)
+
+
+@auth_blueprint.route("/v1/account/notifications", methods=["POST"])
+@require_auth
+def account_notifications():
+    """The Notifications tab's switches. Three forms post here:
+      source=<key> [+ on=1]   follow / stop following one data source (any signed-in user; the
+                              source must be one they have access to -- notify.set_following)
+      all=1|0                 follow or stop following every source they have access to
+      report_form=1 [+ report=1]   the nightly pipeline report, site admins only
+    A checkbox that is off is simply absent from the form, hence the marker fields. Always answers
+    with the re-rendered tab (htmx keeps the focus on the switch, which has a stable id)."""
+    from data_scraping import notify
+    user = current_user._get_current_object()
+    try:
+        if "report_form" in request.form:
+            if not user.site_admin:
+                flash("Only site admins receive the pipeline report.", "danger")
+            else:
+                wanted = request.form.get("report") == "1"
+                if user.data_report_subscribed != wanted:
+                    user.data_report_subscribed = wanted
+                    db.session.add(UserActivity(user_id = user.id, activity_type = "data_report_subscription",
+                                                details = f"Nightly pipeline report {'on' if wanted else 'off'}",
+                                                ip_address = request.remote_addr))
+                    db.session.commit()
+                flash("You will get the nightly pipeline report." if wanted
+                      else "You will no longer get the nightly pipeline report.", "success")
+        elif "all" in request.form:
+            wanted = request.form.get("all") == "1"
+            keys = [source["key"] for source in notify.followable_sources(user)]
+            changed = notify.set_following(user, keys, wanted) if keys else []
+            if not changed:
+                flash("Nothing to change.", "info")
+            elif wanted:
+                flash(f"You will get an email when any of your {len(keys)} data sources has new data.", "success")
+            else:
+                flash("New-data emails are off for every source.", "success")
+        else:
+            wanted = request.form.get("on") == "1"
+            changed = notify.set_following(user, [request.form.get("source", "")], wanted)
+            if changed:
+                flash(f"You will get an email when {changed[0]} has new data." if wanted
+                      else f"You will no longer get emails about {changed[0]}.", "success")
+    except UserFacingError as exc:
+        db.session.rollback()
+        flash(str(exc), "danger")
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("could not save notification settings for user %s", user.id)
+        flash("Your notification settings could not be saved just now. Please try again.", "danger")
+    return _render_account("notifications")
 
 
 def _confirm_own_password(action):

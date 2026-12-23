@@ -11,7 +11,8 @@
   {% else %}<p>Nothing ran in this window.</p>{% endif %}
 
   <h3>Updated</h3>
-  {% for u in data.updated %}<p>{{ u.source }}: {{ u["from"] or "—" }} → <b>{{ u.to }}</b> ({{ u.trigger }})</p>
+  {% for u in data.updated %}{% if u.history %}<p>{{ u.source }}: older data added, data until <b>{{ u.to }}</b>. The live version did not change.</p>
+  {% else %}<p>{{ u.source }}: {{ u["from"] or "—" }} → <b>{{ u.to }}</b> ({{ u.trigger }})</p>{% endif %}
   {% else %}<p>No sources updated.</p>{% endfor %}
 
   <h3>Issues</h3>

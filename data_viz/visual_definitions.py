@@ -38,6 +38,8 @@ def derive_drill_chain(shape, dimension2_type):
         return ["dimension2"] if dimension2_type else []
     if shape == "found_substance_series":
         return []   # expected-drug / group / geo pickers are all client-side (self-contained renderer)
+    if shape == "municipal_report":
+        return []   # a whole page of its own (data_viz/municipal.py), never drawn by the province page
     # Self-contained shapes with no inter-visual drill chain: category_treemap (its
     # category->leaf nesting and geo/time/dimension filters are all client-side),
     # expected_actual_bar (segments and time filter are client-side), and map_none.
