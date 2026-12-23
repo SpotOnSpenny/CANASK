@@ -46,7 +46,8 @@ const PERIODS = [["last12", "Dec 2025 to Nov 2026", "Latest 12 months"], ["2026"
 
 // A ready report for `city`: its real description with invented figures behind every series,
 // layer and breakdown it names.
-function report(city = "ottawa", { das = true } = {}) {
+// `floor` gives the city's monthly layers a floor, which no city has today: the page still supports one.
+function report(city = "ottawa", { das = true, floor = 0 } = {}) {
     const page = PAGES[city], hoods = HOODS[city];
     const series = {};
     Object.entries(page.series).forEach(([key, grain], n) => {
@@ -58,8 +59,9 @@ function report(city = "ottawa", { das = true } = {}) {
     const layers = page.layers.map((layer, n) => {
         const block = { key: layer.key, label: layer.label, short: layer.short, src: layer.src, note: layer.note,
             domain: layer.domain, bases: layer.bases, period: null, values: {} };
-        if (layer.floor) {            // added up on the server: a count under the floor arrives as null
-            Object.assign(block, { timed: true, floor: layer.floor, periods: PERIODS.map(([key, label, option], p) => ({
+        const held = layer.floor || (layer.timed ? floor : 0);
+        if (held) {                   // added up on the server: a count under the floor arrives as null
+            Object.assign(block, { timed: true, floor: held, periods: PERIODS.map(([key, label, option], p) => ({
                 key, label, option, values: Object.fromEntries(hoods.slice(0, 4).map((id, i) => [id, [i === 0 ? null : 20 * i + p + n]])) })) });
         } else if (layer.timed) {     // added up on the page, from every month
             block.timed = true;
@@ -267,8 +269,20 @@ test("a rolling window is named for what it is, not by dates", async () => {
     assert.deepEqual(page.errors, []);
 });
 
-test("a layer with a floor shows a small count as held back, and a place with none as zero", async () => {
+test("a monthly layer with no floor shows every count, however small", async () => {
+    // Winnipeg as it is: the source publishes each patient row, so the map holds nothing back.
     const page = await open("winnipeg", { winnipeg: report("winnipeg") });
+    const hoods = page.all("#muni-hoods path.hood");
+    assert.equal(hoods.filter((p) => p.getAttribute("fill") === "url(#muni-hatch)").length, 0, "nothing is hatched as held back");
+    assert.doesNotMatch(page.$("#muni-legend").textContent, /Fewer than/);
+    assert.equal(page.all("#muni-period option")[0].textContent, "Latest 12 months");
+    hoods[0].dispatchEvent(new page.window.MouseEvent("click", { bubbles: true }));
+    assert.doesNotMatch(page.$("#muni-picked").textContent, /Fewer than|Not published/);
+    assert.deepEqual(page.errors, []);
+});
+
+test("a layer with a floor shows a small count as held back, and a place with none as zero", async () => {
+    const page = await open("winnipeg", { winnipeg: report("winnipeg", { floor: 5 }) });
     const hoods = page.all("#muni-hoods path.hood"), fills = hoods.map((p) => p.getAttribute("fill"));
     assert.equal(fills.filter((f) => f === "url(#muni-hatch)").length, 1, "only the count under the floor is hatched");
     assert.match(page.$("#muni-legend").textContent, /Fewer than 5/);

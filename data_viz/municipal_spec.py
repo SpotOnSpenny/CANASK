@@ -111,7 +111,10 @@ class Layer:
       stored window is drawn either way;
     - `timed`: a monthly series sent whole, so any month or year can be shown;
     - `timed` with a `floor`: a monthly series added up on the server for each period on offer,
-      with a count under the floor withheld (the months themselves are never sent)."""
+      with a count under the floor withheld (the months themselves are never sent). No city uses
+      one today. Before one does: the periods on offer overlap (the latest 12 months and each
+      calendar year), so a withheld count can be worked out by subtracting one published total
+      from another. The floor is not a guarantee until the periods stop overlapping."""
     key: str
     label: str
     short: str

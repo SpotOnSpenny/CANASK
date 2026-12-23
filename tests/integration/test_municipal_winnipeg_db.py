@@ -152,25 +152,17 @@ class TestThePayload:
         assert {key: source["checked"] for key, source in report["sources"].items()} == {
             "wfps_substance": "2026-03-16", "wfps_naloxone": "2026-03-16", "mb_report": "2026-10-14"}
 
-    def test_neighbourhood_counts_are_added_up_here_with_small_ones_withheld(self, report):
+    def test_neighbourhood_counts_go_to_the_page_month_by_month_with_no_floor(self, report):
+        # The source publishes every patient row with its neighbourhood, so nothing is withheld:
+        # the page gets each month and adds the periods up itself.
         layers = {layer["key"]: layer for layer in report["layers"]}
-        assert list(layers) == ["opioids", "naloxone", "meth", "alcohol"] and report["hood_months"] == {}
-        opioids = layers["opioids"]
-        assert opioids["floor"] == 5 and opioids["timed"] is True and opioids["values"] == {}
-        periods = {p["key"]: p for p in opioids["periods"]}
-        assert list(periods) == ["last12", "2026", "2025", "2024", "2023"]
-        assert (periods["last12"]["label"], periods["last12"]["option"]) == ("Mar 2025 to Feb 2026", "Latest 12 months")
-        assert (periods["2026"]["label"], periods["2026"]["option"]) == ("Jan 2026 to Feb 2026", "2026 so far")
-        # Spence: 1 + 6; West Broadway: 2, under the floor. A place with none is not listed.
-        assert periods["last12"]["values"] == {"spence": [7], "west-broadway": [None]}
-        assert periods["2026"]["values"] == {"spence": [6], "west-broadway": [None]}
-        assert periods["2025"]["values"] == {"spence": [None]} and periods["2024"]["values"] == {}
-        assert layers["naloxone"]["periods"][0]["values"] == {"spence": [5], "west-broadway": [None]}
-
-    def test_no_count_under_the_floor_leaves_the_server(self, report):
-        for layer in report["layers"]:
-            for period in layer["periods"]:
-                assert all(value is None or value >= layer["floor"] for [value] in period["values"].values())
+        assert list(layers) == ["opioids", "naloxone", "meth", "alcohol"]
+        for layer in layers.values():
+            assert layer["timed"] is True and "floor" not in layer and "periods" not in layer
+        assert sorted(report["hood_months"]) == ["alcohol", "meth", "naloxone", "opioids"]
+        # A count of 1 or 2 is sent as it is. A place with none in a month is not listed.
+        assert report["hood_months"]["opioids"] == {
+            "2025-12": [["spence", 1]], "2026-01": [["spence", 6]], "2026-02": [["west-broadway", 2]]}
 
     def test_age_groups_and_genders_for_each_period(self, report):
         tables = {table["key"]: table for table in report["breakdowns"]}

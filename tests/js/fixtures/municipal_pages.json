@@ -1062,10 +1062,10 @@
      }
     ],
     "domain": "harm",
-    "floor": 5,
+    "floor": 0,
     "key": "opioids",
     "label": "Paramedic patients with opioid use recorded",
-    "note": "Counted by where the paramedics were sent. A count under 5 is not shown.",
+    "note": "Counted by where the paramedics were sent.",
     "short": "Opioid patients",
     "src": "wfps_substance",
     "timed": true
@@ -1079,10 +1079,10 @@
      }
     ],
     "domain": "harm",
-    "floor": 5,
+    "floor": 0,
     "key": "naloxone",
     "label": "Patients given naloxone by paramedics",
-    "note": "Counted by where the paramedics were sent. A count under 5 is not shown.",
+    "note": "Counted by where the paramedics were sent.",
     "short": "Naloxone given",
     "src": "wfps_naloxone",
     "timed": true
@@ -1096,10 +1096,10 @@
      }
     ],
     "domain": "harm",
-    "floor": 5,
+    "floor": 0,
     "key": "meth",
     "label": "Paramedic patients with crystal meth use recorded",
-    "note": "Counted by where the paramedics were sent. A count under 5 is not shown.",
+    "note": "Counted by where the paramedics were sent.",
     "short": "Crystal meth patients",
     "src": "wfps_substance",
     "timed": true
@@ -1113,10 +1113,10 @@
      }
     ],
     "domain": "harm",
-    "floor": 5,
+    "floor": 0,
     "key": "alcohol",
     "label": "Paramedic patients with alcohol use recorded",
-    "note": "Counted by where the paramedics were sent. A count under 5 is not shown.",
+    "note": "Counted by where the paramedics were sent.",
     "short": "Alcohol patients",
     "src": "wfps_substance",
     "timed": true
@@ -1188,7 +1188,7 @@
     }
    ],
    "credits": "The Winnipeg Fire Paramedic Service, Manitoba Health and Health Canada.",
-   "disclaimer": "These organizations did not review this report and are not responsible for how it presents or interprets their data. Paramedic records are entered by crews and can be corrected later. Neighbourhood counts under 5 are not shown. Contains information licensed under the Open Government Licence - Winnipeg.",
+   "disclaimer": "These organizations did not review this report and are not responsible for how it presents or interprets their data. Paramedic records are entered by crews and can be corrected later. Contains information licensed under the Open Government Licence - Winnipeg.",
    "lead": [
     "opioids",
     "naloxone",
@@ -1571,7 +1571,7 @@
     }
    ],
    "credits": "The Winnipeg Fire Paramedic Service and Manitoba Health.",
-   "disclaimer": "These organizations did not review this report and are not responsible for how it presents or interprets their data. Paramedic records are entered by crews and can be corrected later. Neighbourhood counts under 5 are not shown. Contains information licensed under the Open Government Licence - Winnipeg.",
+   "disclaimer": "These organizations did not review this report and are not responsible for how it presents or interprets their data. Paramedic records are entered by crews and can be corrected later. Contains information licensed under the Open Government Licence - Winnipeg.",
    "lead": [
     "opioids",
     "naloxone",

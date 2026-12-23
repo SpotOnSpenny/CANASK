@@ -171,8 +171,9 @@ class TestACityIsOneDescription:
         layers = {city.slug: [(layer.key, layer.timed, layer.floor) for layer in city.layers]
                   for city in municipal.CITIES.values()}
         assert [entry for entry in layers["ottawa"] if entry[1]] == [("needles", True, 0)]
-        assert layers["winnipeg"] == [("opioids", True, 5), ("naloxone", True, 5), ("meth", True, 5),
-                                      ("alcohol", True, 5)]
+        # Winnipeg has no floor: its source publishes every patient row with the neighbourhood.
+        assert layers["winnipeg"] == [("opioids", True, 0), ("naloxone", True, 0), ("meth", True, 0),
+                                      ("alcohol", True, 0)]
 
     @EACH_CITY
     def test_the_manifest_declares_the_reports_one_access_row(self, city):

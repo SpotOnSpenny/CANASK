@@ -230,10 +230,12 @@ def _substance_measure(key, said):
 
 def _patients_layer(key, label, short, src, metric, note_):
     return Layer(key, label, short, src, WFPS_SOURCE, metric, (Basis("count", "Count", "patients"),), note_, "harm",
-                 timed=True, floor=5)
+                 timed=True)
 
 
-_WHERE = "Counted by where the paramedics were sent. A count under 5 is not shown."
+# No floor on these counts: the Fire Paramedic Service publishes them row by row (each patient with
+# the dispatch time, neighbourhood, age group and gender), so the map shows what the source shows.
+_WHERE = "Counted by where the paramedics were sent."
 
 WINNIPEG_CITY = CityReport(
     slug="winnipeg", name="Winnipeg", geo=WINNIPEG, report=WINNIPEG_REPORT,
@@ -285,8 +287,7 @@ WINNIPEG_CITY = CityReport(
              "The Winnipeg Fire Paramedic Service, Manitoba Health and Health Canada."),
     disclaimer="These organizations did not review this report and are not responsible for how it presents or "
                "interprets their data. Paramedic records are entered by crews and can be corrected later. "
-               "Neighbourhood counts under 5 are not shown. Contains information licensed under the Open "
-               "Government Licence - Winnipeg.",
+               "Contains information licensed under the Open Government Licence - Winnipeg.",
     tabs=(
         Tab("surveillance", "Supply signals", "supply", layer="", sections=(
             Section("What is in the seized drug supply", das=True,
