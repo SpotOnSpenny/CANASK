@@ -1,0 +1,277 @@
+{# Compare (data_updates.compare): what one version of a source changes, for the person deciding
+   whether to publish it. Two halves:
+   - "On the site": chart by chart, for a version that is not live yet. Loaded on its own after the
+     page (it runs the cleaners on the file without writing anything, a few seconds).
+   - "In the file": cell by cell against the version it is compared with. This is where a check's
+     "N% of settled values changed" becomes a list: which periods, which rows, from what to what.
+   The first version of a source has nothing to be compared with (`base` is none). The page is then
+   a review of the file by itself: the charts it would fill, and what each of its tables holds
+   (`summary`, compare.file_summary) with the first rows of each. #}
+{% from "v1/partials/data_updates_macros.jinja" import status_pill, day %}
+{% set back = "/v1/admin/data-updates?source=" ~ run.source_key %}
+{% set modal = 'hx-target="#data-updates-modal-content" data-bs-toggle="modal" data-bs-target="#dataUpdatesModal"' %}
+<div id="data-updates-compare" class="container py-4" data-hx-flash-errors>
+  <a class="du-back" href="{{ back }}" hx-get="{{ back }}" hx-target="#content-div" hx-swap="innerHTML" hx-push-url="true">
+    <i class="bi bi-arrow-left" aria-hidden="true"></i> Data Updates</a>
+
+  <div class="card shadow-sm mb-4">
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+      <h5 class="mb-0">{{ "Compare versions" if base else "First version" }}: {{ spec.label }}</h5>
+      {% if run.status == "held" %}
+      <div class="d-flex gap-2">
+        <button type="button" class="btn btn-sm btn-primary" hx-get="/v1/admin/data-updates/runs/{{ run.id }}/confirm/publish?from=compare" {{ modal|safe }}>Publish this version</button>
+        <button type="button" class="btn btn-sm btn-outline-danger" hx-get="/v1/admin/data-updates/runs/{{ run.id }}/confirm/discard?from=compare" {{ modal|safe }}>Discard</button>
+      </div>
+      {% endif %}
+    </div>
+    <div class="card-body">
+      <div class="du-versions">
+        <div class="du-version">
+          <div class="du-version-role">This version</div>
+          <div class="du-version-line">Run #{{ run.id }} {{ status_pill(run.status) }}</div>
+          <div class="small text-body-secondary">{{ du_trigger_labels.get(run.trigger, run.trigger) }}, {{ run.started_at|mt }} · data until {{ day(run.data_until) }}</div>
+          {% if run.s3_key %}<a class="btn btn-sm btn-outline-secondary mt-2" href="/v1/admin/data-updates/runs/{{ run.id }}/download" download>
+            <i class="bi bi-download me-1" aria-hidden="true"></i>Download the file</a>{% endif %}
+        </div>
+        <div class="du-version-vs" aria-hidden="true">{{ "compared with" if base }}</div>
+        <div class="du-version">
+          {% if base %}
+          <div class="du-version-role">{{ "The live version" if base_is_live else "The version published before it" }}</div>
+          <div class="du-version-line">Run #{{ base.id }} {{ status_pill(base.status) }}</div>
+          <div class="small text-body-secondary">{{ du_trigger_labels.get(base.trigger, base.trigger) }}, {{ base.started_at|mt }} · data until {{ day(base.data_until) }}</div>
+          {% if base.s3_key %}<a class="btn btn-sm btn-outline-secondary mt-2" href="/v1/admin/data-updates/runs/{{ base.id }}/download" download>
+            <i class="bi bi-download me-1" aria-hidden="true"></i>Download the file</a>{% endif %}
+          {% else %}
+          <div class="du-version-role">Nothing earlier</div>
+          <div class="small text-body-secondary">This is the first version of the source, so there is nothing to compare
+            it with. Below: the charts it feeds and what the file holds.</div>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {% if show_site %}
+  <div class="card shadow-sm mb-4">
+    <div class="card-header">
+      <h5 class="mb-0">On the site</h5>
+      <p class="du-sub mb-0">{% if base %}What publishing this version would change, chart by chart. Worked out from the live data;
+        nothing is changed by looking.{% else %}The charts this file feeds, and what publishing it would change in them.
+        Worked out by building the charts from the file; nothing is changed by looking.{% endif %}</p>
+    </div>
+    <div class="card-body" id="compare-site" hx-get="/v1/admin/data-updates/runs/{{ run.id }}/compare/site"
+         hx-trigger="load" hx-swap="innerHTML">
+      <p class="du-loading mb-0"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+        Rebuilding the charts from this file to see what moves. This takes about ten seconds.</p>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="card shadow-sm">
+    <div class="card-header">
+      <h5 class="mb-0">In the file</h5>
+      <p class="du-sub mb-0">{% if summary is not none %}What the pipeline reads from this file, table by table, with the first rows of each.
+        {% else %}Every value that differs between the two files, matched row by row and period by period.{% endif %}</p>
+    </div>
+    {% if problem %}
+    <div class="card-body"><p class="text-body-secondary mb-0">{{ problem }}</p></div>
+    {% elif summary is not none %}
+    {% if not summary %}
+    <div class="card-body"><p class="text-body-secondary mb-0">The pipeline found no table to read in this file.</p></div>
+    {% else %}
+    <div class="card-body p-0">
+      <div class="table-responsive du-scroll">
+        <table class="table mb-0 du-table">
+          <thead><tr><th scope="col">Table</th><th scope="col" class="text-end">Rows</th><th scope="col">Periods</th>
+            <th scope="col" class="text-end">Values</th><th scope="col" class="text-end">Blank</th></tr></thead>
+          <tbody>
+            {% for t in summary %}
+            <tr>
+              <td class="du-row">{{ t.name }}</td>
+              <td class="text-end">{{ "{:,}".format(t.rows) }}</td>
+              <td class="text-nowrap">{% if t.periods %}{{ t.first_period }}{% if t.last_period != t.first_period %} to {{ t.last_period }}{% endif %}
+                <span class="text-body-secondary">({{ t.periods }})</span>{% else %}<span class="text-body-secondary">Not by period</span>{% endif %}</td>
+              <td class="text-end">{{ "{:,}".format(t["values"]) if t["values"] is not none else "—" }}</td>
+              <td class="text-end">{{ "{:,}".format(t.blank) if t.blank is not none else "—" }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="du-list-head">
+      <div>
+        <h6 class="mb-0">First rows</h6>
+        <p class="small text-body-secondary mb-0">Up to {{ preview_rows }} rows of each table{% if summary|selectattr("periods")|list %},
+          newest periods last{% endif %}. Download the file to see all of it.</p>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="du-pages">
+        {% for t in summary %}
+        <details class="du-page"{% if loop.first %} open{% endif %}>
+          <summary><span class="du-page-name">{{ t.name }}</span>
+            <span class="du-page-counts">{{ "{:,}".format(t.rows) }} row{{ "" if t.rows == 1 else "s" }}</span></summary>
+          <div class="du-page-body">
+            {% if t.preview.rows %}
+            <div class="table-responsive du-scroll">
+              <table class="table table-sm mb-0 du-table du-preview">
+                <thead><tr><th scope="col">{{ t.preview.label or "Row" }}</th>
+                  {% for c in t.preview.columns %}<th scope="col" class="text-end">{{ c }}</th>{% endfor %}</tr></thead>
+                <tbody>
+                  {% for row in t.preview.rows %}
+                  <tr><td class="du-row">{{ row[0] or "blank" }}</td>
+                    {% for v in row[1:] %}<td class="text-end">{{ v }}</td>{% endfor %}</tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {% set more_rows = t.rows - t.preview.rows|length %}
+            {% set more_cols = t.width - t.preview.columns|length - (1 if t.periods is none else 0) %}
+            {% if more_rows > 0 or more_cols > 0 %}
+            <p class="small text-body-secondary mt-2 mb-0">
+              {%- if more_rows > 0 %}{{ "{:,}".format(more_rows) }} more row{{ "" if more_rows == 1 else "s" }}{% endif %}
+              {%- if more_rows > 0 and more_cols > 0 %} and {% endif %}
+              {%- if more_cols > 0 %}{{ more_cols }} {{ "earlier period" if t.periods else "more column" }}{{ "" if more_cols == 1 else "s" }}{% endif %} not shown.</p>
+            {% endif %}
+            {% else %}<p class="small text-body-secondary mb-0">This table has no rows.</p>{% endif %}
+          </div>
+        </details>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+    {% elif not (totals.changed or totals.added or totals.removed or totals.new_columns) %}
+    <div class="card-body"><p class="text-body-secondary mb-0">The files differ, but no value the pipeline reads has
+      changed. The difference is in a part of the file it does not use (formatting, an extra sheet or column).</p></div>
+    {% else %}
+    <div class="card-body">
+      <dl class="du-totals">
+        {% if changes.settled %}
+        {% set recent = totals.changed + totals.removed - changes.settled.changed %}
+        <div><dt>Revised in settled periods</dt>
+          <dd><strong>{{ "{:,}".format(changes.settled.changed) }}</strong> of {{ "{:,}".format(changes.settled.total) }} values
+            ({{ "%.1f"|format(changes.settled.percent) }}%)</dd></div>
+        <div><dt>Revised in recent periods</dt><dd><strong>{{ "{:,}".format(recent) }}</strong> values</dd></div>
+        {% else %}
+        <div><dt>Values revised</dt><dd><strong>{{ "{:,}".format(totals.changed) }}</strong></dd></div>
+        {% endif %}
+        <div><dt>New periods</dt>
+          <dd>{% if totals.new_columns %}<strong>{{ totals.new_columns|length }}</strong>
+            ({{ totals.new_columns[:4]|join(", ") }}{% if totals.new_columns|length > 4 %} and {{ totals.new_columns|length - 4 }} more{% endif %}),
+            {{ "{:,}".format(totals.new_column_cells) }} values{% else %}None{% endif %}</dd></div>
+        <div><dt>Added to existing periods</dt><dd>{% if totals.added %}<strong>{{ "{:,}".format(totals.added) }}</strong> values{% else %}None{% endif %}</dd></div>
+        <div><dt>No longer in the file</dt><dd>{% if totals.removed %}<strong>{{ "{:,}".format(totals.removed) }}</strong> values{% else %}None{% endif %}</dd></div>
+      </dl>
+      {% if changes.settled %}
+      <p class="du-explain">A <strong>settled</strong> value is one in a period older than the newest
+        {{ changes.settled.recent_periods }} in the live file. Sources keep revising their most recent periods as late
+        reports arrive, so changes there are expected. A change further back means the source has rewritten its
+        history, which is what the check's warning counts.</p>
+      {% endif %}
+
+      {% if totals.periods and totals.max_period %}
+      <h6 class="du-detail-title">Where the changes are</h6>
+      <ol class="du-bars" aria-label="Values changed, by period">
+        {% for p in totals.periods %}
+        <li class="{{ 'is-settled' if p.settled else ('is-recent' if p.settled is not none else '') }}">
+          <span class="du-bar-label">{{ p.period }}</span>
+          <span class="du-bar-track" aria-hidden="true"><span class="du-bar-fill" style="width: {{ (p.count / totals.max_period * 100)|round(1) }}%"></span></span>
+          <span class="du-bar-count">{{ "{:,}".format(p.count) }}</span>
+        </li>
+        {% endfor %}
+      </ol>
+      {% if changes.settled %}
+      <p class="du-legend"><span class="du-key is-settled" aria-hidden="true"></span> settled period
+        <span class="du-key is-recent ms-3" aria-hidden="true"></span> recent period</p>
+      {% endif %}
+      {% endif %}
+
+      {% if changes.tables|length > 1 %}
+      <h6 class="du-detail-title">By table</h6>
+      <div class="table-responsive du-scroll mb-3">
+        <table class="table table-sm mb-0 du-table">
+          <thead><tr><th scope="col">Table</th><th scope="col" class="text-end">Revised</th><th scope="col" class="text-end">Added</th>
+            <th scope="col" class="text-end">Removed</th><th scope="col">New periods</th></tr></thead>
+          <tbody>
+            {% for t in totals.tables_changed %}
+            <tr>
+              <td>{{ t.name }}{% if t.missing %} <span class="badge bg-danger">Missing from this version</span>{% elif t.new_table %} <span class="badge bg-secondary">New table</span>{% endif %}</td>
+              <td class="text-end">{{ "{:,}".format(t.changed) }}</td>
+              <td class="text-end">{{ "{:,}".format(t.added) }}</td>
+              <td class="text-end">{{ "{:,}".format(t.removed) }}</td>
+              <td>{{ t.new_columns|join(", ") or "—" }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if totals.tables_same %}<p class="small text-body-secondary">{{ totals.tables_same }} other table{{ "" if totals.tables_same == 1 else "s" }} did not change.</p>{% endif %}
+      {% endif %}
+    </div>
+
+    {% if changes.changes %}
+    {# With a settled / recent split the two kinds are listed separately (up to max_listed of
+       each) behind one switch, opening on the settled ones: they are what the check warns about,
+       and in one combined list they would crowd every recent change off the page. #}
+    {% set split = changes.settled is not none and changes.settled %}
+    {% set settled_rows = (changes.changes|selectattr("settled")|list) if split else [] %}
+    {% set recent_rows = (changes.changes|rejectattr("settled")|list) if split else [] %}
+    {% set listed = (settled_rows[:max_listed] + recent_rows[:max_listed]) if split else changes.changes[:max_listed] %}
+    {% set opens_on = "settled" if settled_rows else "recent" %}
+    {% set many_tables = changes.tables|length > 1 %}
+    <div class="du-list-head">
+      <div>
+        <h6 class="mb-0">Changed values</h6>
+        <p class="small text-body-secondary mb-0">
+          Biggest moves first.
+          {% if listed|length < changes.changes|length %}The page lists up to {{ max_listed }}{{ " of each kind" if split }}; the CSV has all {{ "{:,}".format(changes.changes|length) }}.{% endif %}
+        </p>
+      </div>
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        {% if split %}
+        <div class="btn-group btn-group-sm" role="group" aria-label="Which changes to list">
+          <button type="button" class="btn {{ 'btn-primary' if opens_on == 'settled' else 'btn-outline-primary' }}"
+                  data-changes-show="settled" aria-pressed="{{ 'true' if opens_on == 'settled' else 'false' }}"
+                  {% if not settled_rows %}disabled{% endif %}>In settled periods · {{ "{:,}".format(settled_rows|length) }}</button>
+          <button type="button" class="btn {{ 'btn-primary' if opens_on == 'recent' else 'btn-outline-primary' }}"
+                  data-changes-show="recent" aria-pressed="{{ 'true' if opens_on == 'recent' else 'false' }}"
+                  {% if not recent_rows %}disabled{% endif %}>In recent periods · {{ "{:,}".format(recent_rows|length) }}</button>
+        </div>
+        {% endif %}
+        <a class="btn btn-sm btn-outline-secondary" href="/v1/admin/data-updates/runs/{{ run.id }}/compare/changes.csv" download>
+          <i class="bi bi-download me-1" aria-hidden="true"></i>All {{ "{:,}".format(changes.changes|length) }} as a CSV</a>
+      </div>
+    </div>
+    <div class="card-body p-0">
+      <div class="table-responsive du-scroll">
+        <table id="compare-changes" {% if split %}data-show="{{ opens_on }}"{% endif %} class="table table-hover mb-0 du-table du-changes">
+          <thead>
+            <tr>
+              <th scope="col">Row{% if many_tables %} <span class="fw-normal">and its table</span>{% endif %}</th>
+              <th scope="col">Period</th>
+              <th scope="col" class="text-end">{{ "Live" if base_is_live else "Before" }}</th>
+              <th scope="col" class="text-end">This version</th>
+              <th scope="col" class="text-end">Difference</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for c in listed %}
+            <tr {% if split %}data-settled="{{ '1' if c.settled else '0' }}"{% endif %}>
+              {# A workbook's table titles run to a line or more: under the row's own label, wrapping,
+                 instead of a column of their own that the next columns were printed over. #}
+              <td class="du-row">{{ c.row }}{% if many_tables %}<div class="du-row-table">{{ c.table }}</div>{% endif %}</td>
+              <td class="text-nowrap">{{ c.column or "—" }}</td>
+              <td class="text-end">{% if c.kind == "added" %}<span class="text-body-secondary">not in the file</span>{% else %}{{ c.old or "blank" }}{% endif %}</td>
+              <td class="text-end">{% if c.kind == "removed" %}<span class="text-body-secondary">not in the file</span>{% else %}{{ c.new or "blank" }}{% endif %}</td>
+              <td class="text-end text-nowrap">{{ c.difference or "—" }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
+    {% endif %}
+  </div>
+</div>

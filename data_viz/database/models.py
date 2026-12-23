@@ -1,6 +1,7 @@
 # External Imports
 from datetime import datetime, timezone
 from flask_login import UserMixin
+from sqlalchemy.orm import validates
 import jwt
 
 # Internal Imports
@@ -32,6 +33,8 @@ class User(UserMixin, db.Model):
     # that needs no extra package (Flask-Login's own alternative_token would work too, but this
     # keeps the invalidation logic in one place we already own).
     session_version = db.Column(db.Integer, nullable = False, default = 1)
+    # Opt-in to the nightly Data Updates report email (site admins only; re-checked at send time).
+    data_report_subscribed = db.Column(db.Boolean, nullable = False, default = False, server_default = db.false())
 
     # Usernames are unique case-insensitively ("Spencer" and "spencer" can't coexist); the stored
     # value keeps the casing the user chose. Look users up with func.lower(User.username).
@@ -513,6 +516,119 @@ class FeedbackNote(db.Model):
 
     def __repr__(self):
         return f"<FeedbackNote {self.id} on feedback {self.feedback_id}>"
+
+
+class ScrapeRun(db.Model):
+    """One attempt to bring a source up to date: a scheduled/manual scrape, an upload, a rollback, or
+    the one-time bootstrap. `is_active` marks the version the site is currently built from (at most one
+    per source -- partial unique index). The S3 object at `s3_key` is never deleted."""
+    __tablename__ = "scrape_runs"
+    __table_args__ = (
+        db.Index("uq_scrape_runs_active_source", "source_key", unique = True,
+                 postgresql_where = db.text("is_active")),
+    )
+
+    STATUS_VALIDATING = "validating"
+    STATUS_RUNNING = "running"
+    STATUS_NO_NEW_DATA = "no_new_data"
+    STATUS_REJECTED = "rejected"
+    STATUS_FAILED = "failed"
+    STATUS_HELD = "held"
+    STATUS_PUBLISHED = "published"
+    STATUS_DISCARDED = "discarded"
+    STATUS_PUBLISH_FAILED = "publish_failed"
+    IN_FLIGHT = (STATUS_VALIDATING, STATUS_RUNNING)
+    STATUSES = (STATUS_VALIDATING, STATUS_RUNNING, STATUS_NO_NEW_DATA, STATUS_REJECTED, STATUS_FAILED,
+                STATUS_HELD, STATUS_PUBLISHED, STATUS_DISCARDED, STATUS_PUBLISH_FAILED)
+
+    TRIGGER_SCHEDULE = "schedule"
+    TRIGGER_MANUAL = "manual"
+    TRIGGER_UPLOAD = "upload"
+    TRIGGER_ROLLBACK = "rollback"
+    TRIGGER_BOOTSTRAP = "bootstrap"
+    # An upload of a file OLDER than the live version: published into the history, never live.
+    TRIGGER_HISTORY = "history"
+    TRIGGERS = (TRIGGER_SCHEDULE, TRIGGER_MANUAL, TRIGGER_UPLOAD, TRIGGER_ROLLBACK, TRIGGER_BOOTSTRAP, TRIGGER_HISTORY)
+    # A run that is `published` is one of three things, told apart by its trigger: a version that went
+    # live (these four), an older file added to the history (TRIGGER_HISTORY), or the log row of a
+    # roll back (TRIGGER_ROLLBACK). Anything that means "a version of the source" filters on this.
+    LIVE_TRIGGERS = (TRIGGER_BOOTSTRAP, TRIGGER_SCHEDULE, TRIGGER_MANUAL, TRIGGER_UPLOAD)
+
+    id = db.Column(db.Integer, primary_key = True)
+    source_key = db.Column(db.String(64), nullable = False, index = True)
+    data_source_id = db.Column(db.Integer, db.ForeignKey("data_sources.id"), nullable = True)
+    trigger = db.Column(db.String(20), nullable = False)
+    status = db.Column(db.String(20), nullable = False, index = True)
+    started_at = db.Column(db.DateTime, nullable = False, default = lambda: datetime.now(timezone.utc).replace(tzinfo = None))
+    finished_at = db.Column(db.DateTime, nullable = True)
+    scraped_on = db.Column(db.Date, nullable = True)
+    data_until = db.Column(db.Date, nullable = True)
+    previous_data_until = db.Column(db.Date, nullable = True)
+    content_hash = db.Column(db.String(64), nullable = True)
+    s3_key = db.Column(db.String(512), nullable = True)
+    original_filename = db.Column(db.String(255), nullable = True)
+    is_active = db.Column(db.Boolean, nullable = False, default = False, server_default = db.false())
+    check_results = db.Column(db.JSON, nullable = True)
+    notices = db.Column(db.JSON, nullable = True)
+    error = db.Column(db.Text, nullable = True)
+    triggered_by_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable = True)
+    decided_by_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable = True)
+    decided_at = db.Column(db.DateTime, nullable = True)
+    rollback_of_run_id = db.Column(db.Integer, db.ForeignKey("scrape_runs.id"), nullable = True)
+
+    triggered_by = db.relationship("User", foreign_keys = [triggered_by_user_id])
+    decided_by = db.relationship("User", foreign_keys = [decided_by_user_id])
+
+    @validates("status", "trigger")
+    def _known_value(self, name, value):
+        # Both columns are free text in the database; a misspelt status would sit outside every
+        # filter (never swept, never listed as held), so it is refused where it is set.
+        known = self.STATUSES if name == "status" else self.TRIGGERS
+        if value not in known:
+            raise ValueError(f"unknown scrape run {name} {value!r}")
+        return value
+
+    def __repr__(self):
+        return f"<ScrapeRun {self.id} {self.source_key} {self.status}>"
+
+
+class SourceSettings(db.Model):
+    """Mutable per-source switches (the static parts live in data_scraping/registry.py)."""
+    __tablename__ = "source_settings"
+
+    source_key = db.Column(db.String(64), primary_key = True)
+    schedule_enabled = db.Column(db.Boolean, nullable = False, default = False, server_default = db.false())
+    auto_publish = db.Column(db.Boolean, nullable = False, default = False, server_default = db.false())
+    consecutive_failures = db.Column(db.Integer, nullable = False, default = 0, server_default = "0")
+    paused_reason = db.Column(db.String(255), nullable = True)
+    updated_by_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable = True)
+    updated_at = db.Column(db.DateTime, nullable = True)
+
+    def __repr__(self):
+        return f"<SourceSettings {self.source_key}>"
+
+class SourceNotifications(db.Model):
+    """A user's opt-in to the morning "new data is available" email for one source
+    (data_scraping/registry.py key). Set on My account > Notifications. Having a row is not access:
+    the sender re-checks what the user may see every time (data_scraping/notify.py)."""
+    __tablename__ = "source_notifications"
+    __table_args__ = (db.UniqueConstraint("user_id", "source_key", name = "uq_source_notifications_user_source"),)
+
+    id = db.Column(db.Integer, primary_key = True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete = "CASCADE"), nullable = False, index = True)
+    source_key = db.Column(db.String(64), nullable = False)
+    # The newest live version this user has been told about (or that was already live when they
+    # turned the notification on). An email goes out only for a live version with a higher id, and
+    # the marker moves only after the email was accepted, so a failed send is retried next morning.
+    notified_run_id = db.Column(db.Integer, nullable = True)
+    created_at = db.Column(db.DateTime, nullable = False, default = db.func.current_timestamp(),
+                           server_default = db.func.current_timestamp())
+
+    user = db.relationship("User")
+
+    def __repr__(self):
+        return f"<SourceNotifications user={self.user_id} source={self.source_key}>"
+
 
 class SiteAdminKey(db.Model):
     __tablename__ = "site_admin_key"

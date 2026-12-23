@@ -483,15 +483,235 @@ function initSourceRemovalConfirm(root) {
   });
 }
 
+// ---------------------------------------------------------------- Data Updates ----------
+// All delegated from the document, so content htmx swaps in later needs no wiring.
+
+// Dispatches a real "change" on a run-log filter: htmx is listening for it and reloads the log.
+function changeRunFilters(values) {
+  let changed = null;
+  for (const [id, value] of Object.entries(values)) {
+    const select = document.getElementById(id);
+    if (select && select.value !== value) {
+      select.value = value;
+      changed = select;
+    }
+  }
+  if (changed) changed.dispatchEvent(new Event("change", { bubbles: true }));
+  return changed;
+}
+
+// Bring `el` to the top of the page's scroll region (#content-div) and move nothing else. Not
+// el.scrollIntoView(): that also scrolls every ancestor that CAN scroll, and #page-container can
+// (overflow hidden, but taller than the window: the feedback panel waits below its bottom edge). When
+// the region itself could not scroll far enough, the page frame slid up instead and the feedback
+// form came into view.
+function scrollContentTo(el) {
+  const region = el.closest("#content-div");
+  if (!region) return;
+  const margin = parseFloat(getComputedStyle(el).scrollMarginTop) || 0;
+  const top = el.getBoundingClientRect().top - region.getBoundingClientRect().top + region.scrollTop - margin;
+  const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  region.scrollTo({ top: Math.max(0, top), behavior: calm ? "auto" : "smooth" });
+}
+
+// "Show all runs" is only on offer while a filter is narrowing the log.
+function syncRunFilterClear() {
+  const clear = document.getElementById("run-filter-clear");
+  if (!clear) return;
+  const source = document.getElementById("run-filter-source");
+  const status = document.getElementById("run-filter-status");
+  clear.hidden = !((source && source.value) || (status && status.value));
+}
+
+document.addEventListener("click", (event) => {
+  // "History" on a source row: narrow the run log to that source THROUGH its own Source filter
+  // (so the filter says what is shown, and "All sources" brings the rest back), then bring the
+  // log into view and mark it for a moment -- it is below the fold on a long source list.
+  const history = event.target.closest("[data-run-history]");
+  if (history) {
+    const card = document.getElementById("run-log-card");
+    const source = document.getElementById("run-filter-source");
+    if (!card || !source) return;
+    if (!changeRunFilters({ "run-filter-source": history.dataset.runHistory, "run-filter-status": "" })) {
+      // Already showing exactly this: reload anyway, the user asked to see it.
+      source.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    syncRunFilterClear();
+    scrollContentTo(card);
+    card.classList.remove("is-flagged");
+    void card.offsetWidth;   // restart the animation when History is pressed twice
+    card.classList.add("is-flagged");
+    setTimeout(() => card.classList.remove("is-flagged"), 1600);
+    card.focus({ preventScroll: true });   // keyboard and screen-reader users land on the log too
+    return;
+  }
+
+  if (event.target.closest("[data-run-filter-clear]")) {
+    changeRunFilters({ "run-filter-source": "", "run-filter-status": "" });
+    syncRunFilterClear();
+    return;
+  }
+
+  // "Details" on a run: open or close the panel row under it. Which panels are open is remembered
+  // (openRunDetails), because the log and its in-flight rows are re-fetched while the page is open.
+  const details = event.target.closest("[data-run-details]");
+  if (details) {
+    const id = details.getAttribute("aria-controls");
+    const open = details.getAttribute("aria-expanded") !== "true";
+    if (open) openRunDetails.add(id); else openRunDetails.delete(id);
+    setRunDetails(details, open);
+    return;
+  }
+
+  // Compare: which changed values are listed, those in settled periods or those in recent ones
+  // (the stylesheet hides the other rows from the table's data-show).
+  const show = event.target.closest("[data-changes-show]");
+  if (show) {
+    const table = document.getElementById("compare-changes");
+    if (!table) return;
+    table.dataset.show = show.dataset.changesShow;
+    for (const button of show.parentElement.querySelectorAll("[data-changes-show]")) {
+      const on = button === show;
+      button.classList.toggle("btn-primary", on);
+      button.classList.toggle("btn-outline-primary", !on);
+      button.setAttribute("aria-pressed", String(on));
+    }
+  }
+});
+
+document.addEventListener("change", (event) => {
+  if (event.target.id === "run-filter-source" || event.target.id === "run-filter-status") syncRunFilterClear();
+  if (event.target.id === "upload-file") fillUploadDataUntil(event.target);
+});
+
+// Upload: the pipeline's own files carry their dates in the name,
+// <YYYYMMDD scraped>_<YYYYMMDD data until>_<source>.<ext> (with a run number in front when the file
+// was downloaded from the archive). Returns the second date as YYYY-MM-DD, or "" for any other name.
+// The server reads a name the same way (data_updates.until_from_filename).
+function dataUntilFromFilename(name) {
+  const match = /(?:^|\D)(\d{8})_(\d{4})(\d{2})(\d{2})_/.exec(String(name || ""));
+  if (!match) return "";
+  const [, , year, month, day] = match;
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+  const real = date.getUTCFullYear() === Number(year) && date.getUTCMonth() === Number(month) - 1 && date.getUTCDate() === Number(day);
+  return real ? `${year}-${month}-${day}` : "";
+}
+// Choosing a file fills "Data until" from its name, and says so. A date the uploader typed is
+// never replaced; one this filled in earlier follows the newly chosen file.
+function fillUploadDataUntil(input) {
+  const until = document.getElementById("upload-until");
+  const hint = document.getElementById("upload-until-hint");
+  if (!until) return;
+  const ours = !until.value || until.dataset.fromName === until.value;
+  if (!ours) return;
+  const found = dataUntilFromFilename(input.files && input.files[0] ? input.files[0].name : "");
+  until.value = found;
+  until.dataset.fromName = found;
+  if (hint) hint.textContent = found ? "Read from the file's name. Change it if it is wrong." : "";
+}
+
+// The watcher. #du-watch asks the server "did anything change?" when it hears "du-check", and the
+// answer re-fetches a changed source's row and reloads the run log. This block decides WHEN to ask,
+// so an open page is not a steady stream of requests:
+//   - every data-fast seconds while a run is in flight (data-busy, from the server) or for
+//     DU_EXPECT_MS after this reader started something (Run now, Upload, Publish, Roll back: the work
+//     is queued, so nothing is in flight yet when the request returns);
+//   - every data-idle seconds otherwise (the nightly schedule, another admin), or not at all when
+//     data-idle is 0;
+//   - once on coming back to the tab or the window;
+//   - never while the tab is hidden.
+const DU_EXPECT_MS = 2 * 60 * 1000;
+const DU_EXPECT_KEY = "du-expect-until";   // sessionStorage: Publish from the Compare page reloads the page
+const DU_STARTS_WORK = /\/v1\/admin\/data-updates\/(sources\/[^/]+\/(run|upload)|runs\/\d+\/(publish|rollback))$/;
+let duTimer = null;
+let duAsked = 0;
+function duExpecting() {
+  try { return Date.now() < Number(window.sessionStorage.getItem(DU_EXPECT_KEY) || 0); } catch (e) { return false; }
+}
+function duDelay(watch) {
+  const busy = watch.dataset.busy === "1" || duExpecting();
+  const seconds = Number(busy ? watch.dataset.fast : watch.dataset.idle);
+  return seconds > 0 ? seconds * 1000 : null;
+}
+function duSchedule() {
+  clearTimeout(duTimer);
+  duTimer = null;
+  const watch = document.getElementById("du-watch");
+  if (!watch || document.visibilityState !== "visible") return;
+  const delay = duDelay(watch);
+  if (delay !== null) duTimer = setTimeout(duAsk, delay);
+}
+function duAsk() {
+  const watch = document.getElementById("du-watch");
+  if (!watch) return;
+  duAsked = Date.now();
+  watch.dispatchEvent(new CustomEvent("du-check"));   // htmx listens for it (the element's hx-trigger)
+  duSchedule();
+}
+// Back on the tab or the window: ask at once (unless it was only just asked), then carry on.
+function duWake() {
+  const watch = document.getElementById("du-watch");
+  if (!watch || document.visibilityState !== "visible") { duSchedule(); return; }
+  if (Date.now() - duAsked >= Number(watch.dataset.fast) * 1000) duAsk(); else duSchedule();
+}
+document.addEventListener("visibilitychange", duWake);
+window.addEventListener("focus", duWake);
+document.body.addEventListener("htmx:afterRequest", (event) => {
+  const config = event.detail.requestConfig;
+  if (!event.detail.successful || !config || String(config.verb).toLowerCase() !== "post") return;
+  if (!DU_STARTS_WORK.test(String(config.path || "").split("?")[0])) return;
+  try { window.sessionStorage.setItem(DU_EXPECT_KEY, String(Date.now() + DU_EXPECT_MS)); } catch (e) { /* private mode */ }
+  duSchedule();
+});
+
+// Two more small things for a page that re-fetches itself.
+// 1. A re-fetched log or run row arrives with every details panel closed: open again the ones the
+//    reader had open.
+const openRunDetails = new Set();
+function setRunDetails(button, open) {
+  const panel = document.getElementById(button.getAttribute("aria-controls"));
+  if (!panel) return;
+  button.setAttribute("aria-expanded", String(open));
+  panel.hidden = !open;
+}
+document.body.addEventListener("htmx:afterSwap", (event) => {
+  const log = document.getElementById("run-log");
+  if (!log || !openRunDetails.size) return;
+  for (const button of log.querySelectorAll("[data-run-details][aria-expanded='false']")) {
+    if (openRunDetails.has(button.getAttribute("aria-controls"))) setRunDetails(button, true);
+  }
+});
+// 2. "Run now" hands the scrape to a background worker and answers at once; the run itself only
+//    exists once the worker picks it up. Until the watcher brings the row back, say it is queued.
+document.body.addEventListener("htmx:afterRequest", (event) => {
+  const button = event.detail.elt && event.detail.elt.closest && event.detail.elt.closest("[data-run-queued]");
+  if (!button || !event.detail.successful) return;
+  const row = button.closest("tr");
+  const cell = row && row.querySelector("[data-last-run]");
+  if (!cell) return;
+  cell.textContent = "";
+  const waiting = document.createElement("span");
+  waiting.className = "du-inflight";
+  const spinner = document.createElement("span");
+  spinner.className = "spinner-border spinner-border-sm";
+  spinner.setAttribute("aria-hidden", "true");
+  waiting.append(spinner, " Queued\u2026");
+  cell.append(waiting);
+});
+
 // htmx:load fires for the page itself and for every piece of content swapped in afterwards.
 document.body.addEventListener("htmx:load", (event) => {
   enhancePasswordFields(event.detail.elt);
   initSourceRemovalConfirm(event.detail.elt);
+  // The watcher arrived (the page opened, or its answer replaced it with a new state): pace it.
+  const loaded = event.detail.elt;
+  if (loaded && (loaded.id === "du-watch" || (loaded.querySelector && loaded.querySelector("#du-watch")))) duSchedule();
 });
 if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", () => enhancePasswordFields(document));
+  document.addEventListener("DOMContentLoaded", () => { enhancePasswordFields(document); duSchedule(); });
 } else {
   enhancePasswordFields(document);
+  duSchedule();
 }
 
 // Watch for HTMX signals to know when to run the mobile nav and feedback init functions
@@ -536,6 +756,16 @@ function highlightActiveNav() {
       link.setAttribute("aria-current", "page");
     } else {
       link.removeAttribute("aria-current");
+    }
+  });
+  // A group inside a section (a province's cities) opens when it holds the current page.
+  document.querySelectorAll(".nav-group").forEach((group) => {
+    if (!group.querySelector(".nav-current")) return;
+    group.classList.add("show");
+    let toggle = document.querySelector('[data-bs-target="#' + group.id + '"]');
+    if (toggle) {
+      toggle.classList.remove("collapsed");
+      toggle.setAttribute("aria-expanded", "true");
     }
   });
 }

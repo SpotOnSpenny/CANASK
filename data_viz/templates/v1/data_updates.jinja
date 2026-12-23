@@ -1,0 +1,78 @@
+{# Data Updates (data_viz/data_updates.py): the sources and the version of each the site is built
+   from, then the run log. Built like the site's other management pages: a card per section, the
+   title in the card header, the house table and pills.
+
+   The run log is one element, #run-log: the two filters, a source row's History button and the
+   watcher's "du-runs" event all reload it through the same request, so the filters always say
+   what the log is showing.
+
+   Nothing here needs a page refresh: #du-watch (data_updates_watch.jinja) asks every few seconds
+   whether any run changed, and the answer names the source rows to re-fetch and reloads the log. #}
+{% from "v1/partials/data_updates_macros.jinja" import status_pill, day %}
+<div id="data-updates" class="container py-4" data-hx-flash-errors>
+  {% include "v1/partials/data_updates_watch.jinja" %}
+  <div class="card shadow-sm mb-4">
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+      <div>
+        <h5 class="mb-0">Data Updates</h5>
+        <p class="du-sub mb-0">
+          {% if is_admin %}Scheduled sources are checked every night at 1 a.m. Mountain time. With auto-publish on, a
+          version that passes its checks goes live by itself; otherwise it is held for you to review.
+          {% else %}The data sources your groups own, and the version of each the site is built from.{% endif %}
+        </p>
+      </div>
+      <a class="btn btn-sm btn-outline-secondary text-nowrap" href="/v1/account/notifications"
+         hx-get="/v1/account/notifications" hx-target="#content-div" hx-swap="innerHTML" hx-push-url="true">
+        <i class="bi bi-bell me-1" aria-hidden="true"></i>Email notifications
+      </a>
+    </div>
+    <div class="card-body p-0">
+      <div class="table-responsive du-scroll">
+        <table id="source-table" class="table table-hover mb-0 du-table">
+          <thead>
+            <tr>
+              <th scope="col">Source</th>
+              <th scope="col">Data until</th>
+              <th scope="col">Last run</th>
+              {% if is_admin %}
+              <th scope="col">Scheduled</th>
+              <th scope="col">Auto-publish</th>
+              {% endif %}
+              <th scope="col" class="text-end">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rows %}{% include "v1/partials/data_updates_source_row.jinja" %}{% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="card shadow-sm" id="run-log-card" tabindex="-1">
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+      <h5 class="mb-0" id="run-log-title">Run history</h5>
+      <div id="run-filters" class="d-flex flex-wrap align-items-center gap-2">
+        <label for="run-filter-source" class="small text-body-secondary mb-0">Source</label>
+        <select id="run-filter-source" name="source" class="form-select form-select-sm w-auto"
+                hx-get="/v1/admin/data-updates/runs" hx-target="#run-log" hx-include="#run-filter-status">
+          <option value="">All sources</option>
+          {% for row in rows %}<option value="{{ row.spec.key }}"{% if row.spec.key == filter_source %} selected{% endif %}>{{ row.spec.label }}</option>{% endfor %}
+        </select>
+        <label for="run-filter-status" class="small text-body-secondary mb-0 ms-1">Result</label>
+        <select id="run-filter-status" name="status" class="form-select form-select-sm w-auto"
+                hx-get="/v1/admin/data-updates/runs" hx-target="#run-log" hx-include="#run-filter-source">
+          <option value="">Any result</option>
+          {% for s in statuses %}<option value="{{ s }}"{% if s == filter_status %} selected{% endif %}>{{ du_status_labels[s] }}</option>{% endfor %}
+        </select>
+        <button type="button" id="run-filter-clear" class="btn btn-sm btn-outline-secondary" data-run-filter-clear
+                {% if not (filter_source or filter_status) %}hidden{% endif %}>Show all runs</button>
+      </div>
+    </div>
+    <div class="card-body p-0" id="run-log" aria-live="polite"
+         hx-get="/v1/admin/data-updates/runs" hx-trigger="refresh, du-runs from:body" hx-include="#run-filters select"
+         hx-disinherit="*">{# the filters ride THIS request only, not every link and button inside the log #}
+      {% include "v1/partials/data_updates_runs.jinja" %}
+    </div>
+  </div>
+</div>

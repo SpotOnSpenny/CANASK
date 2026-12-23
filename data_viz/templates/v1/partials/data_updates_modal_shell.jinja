@@ -1,0 +1,11 @@
+{# The one modal the Data Updates pages share (upload, and the publish / discard / roll back
+   confirmations): its body is fetched into #data-updates-modal-content when a button opens it.
+
+   Included by base.jinja, next to the site's other modals, and NOT by the page partials: the
+   containers a page is swapped into (#content-div and its parents) carry a transform for the
+   page transition (.fade-me-in), which makes each of them a stacking context. A modal inside one
+   sits under Bootstrap's backdrop (appended to <body>): the page goes dark, the dialog is covered
+   and nothing can be clicked. data-hx-flash-errors: its forms answer 4xx / 5xx like the page's. #}
+<div class="modal fade" id="dataUpdatesModal" tabindex="-1" aria-labelledby="dataUpdatesModalTitle" aria-hidden="true" data-hx-flash-errors>
+  <div class="modal-dialog modal-lg"><div class="modal-content" id="data-updates-modal-content"></div></div>
+</div>

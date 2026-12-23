@@ -640,6 +640,13 @@ function dasSetUnmappedNote(text) {
     note.classList.toggle("d-none", !text);
 }
 
+// Which of the chart's periods are not complete yet (the pivot API's `partial`), as one sentence
+// above the chart. The same sentence goes into the PNG (dasPivotExportInfo).
+function dasPartialNote(p) {
+    const keys = ((p.partial && p.partial.rows) || []).concat((p.partial && p.partial.cols) || []);
+    return partialNoteText(keys, null);
+}
+
 // One {label, values: {rowKey: value}} per Columns period (the slider frames), or a single
 // all-time frame when Columns is None. Null cells are omitted -- a province renders unfilled and
 // a bubble is absent, never coerced to zero.
@@ -650,7 +657,8 @@ function dasMapFrames(p) {
         return values;
     };
     if (!p.cols.length) return [{ label: null, values: frame(0) }];
-    return p.cols.map((col, j) => ({ label: col, values: frame(j) }));
+    const partial = partialTest(p.partial && p.partial.cols);
+    return p.cols.map((col, j) => ({ label: col, shown: partialLabel(col, partial), values: frame(j) }));
 }
 
 // Shared geo layout: fixed Canada framing (fitbounds would reframe as slider frames or filters
@@ -683,8 +691,11 @@ function dasMapLayout(layout, frames, t) {
             bordercolor: t.border,
             tickcolor: t.tick,
             activebgcolor: t.accent,
+            // `value` is the period key (what the address and the lookups use); `label` is what the
+            // reader sees, which says so when the period is not complete yet.
             steps: frames.map((f, j) => ({
-                label: f.label,
+                label: f.shown || f.label,
+                value: f.label,
                 method: "restyle",
                 args: ["visible", frames.map((_, k) => k === j)],
             })),
@@ -700,7 +711,7 @@ function dasMapLayout(layout, frames, t) {
 function dasApplyMapPeriod(traces, layout, period) {
     const slider = layout.sliders && layout.sliders[0];
     if (!slider || period == null) return null;
-    const index = slider.steps.findIndex(step => step.label === period);
+    const index = slider.steps.findIndex(step => dasStepPeriod(step) === period);
     if (index < 0 || index === slider.steps.length - 1) return null;
     slider.active = index;
     const mask = slider.steps[index].args[1];
@@ -715,8 +726,13 @@ function dasWatchMapSlider(chart, onChange) {
     chart.on("plotly_sliderchange", function (event) {
         const steps = event.slider.steps || [];
         const index = event.slider.active;
-        onChange(index === steps.length - 1 || !steps[index] ? null : steps[index].label);
+        onChange(index === steps.length - 1 || !steps[index] ? null : dasStepPeriod(steps[index]));
     });
+}
+
+// The period key a slider step stands for (its value; its label on a step built without one).
+function dasStepPeriod(step) {
+    return step.value != null ? step.value : step.label;
 }
 
 function dasMapColorbar(p, t) {
@@ -757,7 +773,10 @@ function dasPivotDescribe(rows, cols, headerFilters, measure) {
 }
 
 function dasPivotExportInfo() {
-    return (dasState && dasState.pivot && dasState.pivot.exportInfo) || { title: "", place: "Canada" };
+    const info = Object.assign({ title: "", place: "Canada" }, dasState && dasState.pivot && dasState.pivot.exportInfo);
+    const partial = dasState && dasState.pivot && dasState.pivot.data ? dasPartialNote(dasState.pivot.data) : "";
+    if (partial) info.note = [info.note, partial].filter(Boolean).join(" ");
+    return info;
 }
 
 function dasRenderPivot() {
@@ -872,30 +891,51 @@ function dasRenderPivot() {
         if (notes.length) dasSetUnmappedNote(notes.join(" "));
     } else {
         const mode = chartType === "line" ? "scatter" : "bar";
-        if (p.cols.length) {
-            traces = p.cols.map((col, j) => ({
+        // Periods that are not complete yet are drawn apart, as on the province pages: along the
+        // x axis (Rows is a date) a hatched bar or a dotted line to a hollow point; as a series
+        // (Columns is a date) the whole series is hatched / dotted and named "(incomplete)".
+        const rowPartial = partialTest(p.partial && p.partial.rows);
+        const colPartial = partialTest(p.partial && p.partial.cols);
+        const rowFlags = p.rows.map(r => rowPartial(r));
+        const series = p.cols.length ? p.cols.map((col, j) => ({ col: col, j: j })) : [{ col: null, j: 0 }];
+        traces = [];
+        series.forEach(function (one) {
+            const color = colors[one.j % colors.length];
+            const whole = one.col != null && colPartial(one.col);
+            const trace = {
                 type: mode === "scatter" ? "scatter" : "bar",
-                mode: mode === "scatter" ? "lines+markers" : undefined,
-                name: col,
                 x: p.rows,
-                y: p.cells.map(row => row[j]),
-                marker: { color: colors[j % colors.length] },
-            }));
-        } else {
-            traces = [{
-                type: mode === "scatter" ? "scatter" : "bar",
-                mode: mode === "scatter" ? "lines+markers" : undefined,
-                x: p.rows,
-                y: p.cells.map(row => row[0]),
-                marker: { color: colors[0] },
-            }];
-        }
+                y: p.cells.map(row => row[one.j]),
+                marker: { color: color },
+            };
+            if (one.col != null) trace.name = partialLabel(one.col, colPartial);
+            else trace.showlegend = false;   // one unnamed series: no legend, with or without its dotted part
+            if (mode === "bar") {
+                trace.marker = partialBarMarker(trace.marker, rowFlags.map(flag => flag || whole));
+                traces.push(trace);
+                return;
+            }
+            trace.mode = "lines+markers";
+            trace.line = { color: color, dash: whole ? "dot" : "solid" };
+            if (whole) trace.marker.symbol = "circle-open";
+            const split = whole ? null : partialLineSplit(p.rows, trace.y, trace, rowPartial);
+            if (split) trace.y = split.solid;
+            traces.push(trace);
+            if (split) traces.push(Object.assign(split.dotted, { legendgroup: one.col == null ? undefined : String(one.col) }));
+            if (split && one.col != null) trace.legendgroup = String(one.col);
+        });
         if (chartType === "stacked_bar") layout.barmode = "stack";
-        layout.xaxis = { automargin: true, type: "category" };
+        layout.xaxis = Object.assign({ automargin: true, type: "category" },
+                                     partialXAxis(periodGrain(p.rows[0]), p.rows, rowPartial));
         layout.yaxis = { title: { text: p.measure }, rangemode: "tozero" };
     }
 
     document.getElementById("das-pivot-truncated").classList.toggle("d-none", !p.truncated);
+    const partialNote = document.getElementById("das-pivot-partial");
+    if (partialNote) {
+        partialNote.textContent = dasPartialNote(p);
+        partialNote.classList.toggle("d-none", !partialNote.textContent);
+    }
     const isMap = chartType === "map_province" || chartType === "map_city";
     // Park the map's slider where the link / the last render left it (a theme redraw comes
     // through here too); any other chart has no slider.

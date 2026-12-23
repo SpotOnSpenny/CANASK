@@ -136,3 +136,54 @@ def test_invite_backfill_links_accepted_invites_to_their_accounts(scratch_db_url
     for untouched in (pending, expired, revoked, orphan):
         assert rows[untouched] == (None, None, None), untouched
     assert index is not None and "accepted_user_id" in index[0]
+
+
+def _flask_db(scratch_db_url, *args):
+    env = {**os.environ, "DATABASE_URL": scratch_db_url, "FLASK_APP": "data_viz"}
+    result = subprocess.run([sys.executable, "-m", "flask", "db", *args],
+                            env=env, capture_output=True, text=True, timeout=180, cwd=REPO_ROOT)
+    assert result.returncode == 0, f"flask db {' '.join(args)} failed:\n{result.stderr}"
+
+
+def _scrape_schema(scratch_db_url):
+    """What the scrape pipeline's two migrations leave behind, read from the database itself."""
+    url = make_url(scratch_db_url)
+    conn = psycopg2.connect(host=url.host, port=url.port or 5432, user=url.username,
+                            password=url.password, dbname=url.database)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' "
+                        "AND table_name IN ('scrape_runs', 'source_settings', 'source_notifications')")
+            tables = {row[0] for row in cur.fetchall()}
+            cur.execute("SELECT 1 FROM information_schema.columns WHERE table_name = 'users' "
+                        "AND column_name = 'data_report_subscribed'")
+            report_column = cur.fetchone() is not None
+            cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname = 'uq_scrape_runs_active_source'")
+            index = (cur.fetchone() or [None])[0]
+            cur.execute("SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c "
+                        "JOIN pg_class t ON t.oid = c.conrelid "
+                        "WHERE t.relname = 'source_notifications' AND c.contype = 'f'")
+            foreign_keys = [row[0] for row in cur.fetchall()]
+    finally:
+        conn.close()
+    return tables, report_column, index, foreign_keys
+
+
+@pytest.mark.migrations
+def test_the_scrape_pipeline_migrations_build_what_the_models_say_and_can_be_undone(scratch_db_url):
+    """The suite builds its tables from the models, so only this test sees what the MIGRATIONS
+    build. The one-live-version-per-source rule is a partial unique index: written without its WHERE
+    it would be unique on the source alone, and the second run of any source would fail in production
+    only. The downgrade is what a rollback of the release runs."""
+    _flask_db(scratch_db_url, "upgrade")
+    tables, report_column, index, foreign_keys = _scrape_schema(scratch_db_url)
+    assert tables == {"scrape_runs", "source_settings", "source_notifications"} and report_column
+    assert index.startswith("CREATE UNIQUE INDEX") and "(source_key)" in index and index.rstrip().endswith("WHERE is_active")
+    user_key = [fk for fk in foreign_keys if "REFERENCES users" in fk]
+    assert len(user_key) == 1 and "ON DELETE CASCADE" in user_key[0]
+
+    _flask_db(scratch_db_url, "downgrade", "c2f8a5d9e3b1")
+    assert _scrape_schema(scratch_db_url) == (set(), False, None, [])
+
+    _flask_db(scratch_db_url, "upgrade")
+    assert _scrape_schema(scratch_db_url)[0] == tables

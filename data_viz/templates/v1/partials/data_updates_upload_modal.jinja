@@ -1,0 +1,37 @@
+<div class="modal-header"><h5 class="modal-title" id="dataUpdatesModalTitle">Upload a file: {{ spec.label }}</h5>
+  <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+<form hx-post="/v1/admin/data-updates/sources/{{ spec.key }}/upload" hx-encoding="multipart/form-data"
+      hx-swap="none"
+      hx-on::after-request="if (event.detail.successful && !event.detail.xhr.getResponseHeader('HX-Retarget')) bootstrap.Modal.getInstance(document.getElementById('dataUpdatesModal')).hide()">
+  <div class="modal-body">
+    {% if error %}<div class="alert alert-danger">{{ error }}</div>{% endif %}
+    {# Only for a source that takes history uploads (DAS): an older file is added without replacing
+       the live version, and a month from before December 2024 is read in the layout it was written
+       in. The page words it "older data": "History" is already each row's run-log button. #}
+    {% if takes_history %}
+    <fieldset class="mb-3">
+      <legend class="form-label fs-6 mb-1">This file is</legend>
+      <div class="form-check">
+        <input class="form-check-input" type="radio" name="mode" id="upload-mode-current" value="current"{{ " checked" if mode != "history" }}>
+        <label class="form-check-label" for="upload-mode-current">The newest data. It becomes the live version.</label>
+      </div>
+      <div class="form-check">
+        <input class="form-check-input" type="radio" name="mode" id="upload-mode-history" value="history"{{ " checked" if mode == "history" }}>
+        <label class="form-check-label" for="upload-mode-history">Older data, from before the live version. It is added, and the live version stays.</label>
+      </div>
+      <div class="form-text">Choose "Older data" for a month from before December 2024: those files are in an older layout that is only read this way.</div>
+    </fieldset>
+    {% endif %}
+    <div class="mb-3"><label class="form-label" for="upload-file">File (.{{ spec.contract.ext }})</label>
+      <input class="form-control" type="file" id="upload-file" name="file" accept=".{{ spec.contract.ext }}" required></div>
+    {# Filled in from the file's name when it is one of the pipeline's own (main.js, on choosing the
+       file): <scraped>_<data until>_<source>. The hint says so; the date stays editable. #}
+    <div class="mb-3"><label class="form-label" for="upload-until">Data until</label>
+      <input class="form-control" type="date" id="upload-until" name="data_until" required aria-describedby="upload-until-hint">
+      <div class="form-text" id="upload-until-hint" aria-live="polite"></div></div>
+    <p class="form-text mb-0">The file is checked on the server; the run appears in the log as “Validating…” and
+      then publishes or is held for review.{% if spec.kind == "das" %} DAS is cumulative: this workbook is added to the existing history.{% endif %}</p>
+  </div>
+  <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+    <button type="submit" class="btn btn-primary">Upload</button></div>
+</form>

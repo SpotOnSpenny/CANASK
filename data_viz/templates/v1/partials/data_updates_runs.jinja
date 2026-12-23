@@ -1,0 +1,28 @@
+{# The run log (inside #run-log). Says in words which runs it is showing, so a log narrowed to one
+   source by its History button is never mistaken for everything. Each run is its own <tbody> (the
+   row, plus a details row that opens under it), so one run can be swapped or polled by itself. #}
+<p class="du-scope" id="run-log-scope">
+  {% if runs %}
+    {% if runs|length >= page_size %}The newest {{ page_size }} runs{% else %}{{ runs|length }} run{{ "" if runs|length == 1 else "s" }}{% endif %}
+    {% if filter_source %}of <strong>{{ filter_source|source_label }}</strong>{% else %}across all sources{% endif %}{% if filter_status %},
+    result: <strong>{{ du_status_labels[filter_status] }}</strong>{% endif %}.
+  {% else %}
+    No runs{% if filter_source %} of <strong>{{ filter_source|source_label }}</strong>{% endif %}{% if filter_status %}
+    with the result <strong>{{ du_status_labels[filter_status] }}</strong>{% endif %}{% if not (filter_source or filter_status) %} yet{% endif %}.
+  {% endif %}
+</p>
+<div class="table-responsive du-scroll">
+  <table class="table table-hover mb-0 du-table du-runs">
+    <thead id="run-log-head">
+      <tr>
+        <th scope="col">Started</th>
+        <th scope="col">Source</th>
+        <th scope="col">Started by</th>
+        <th scope="col">Result</th>
+        <th scope="col">Data until</th>
+        <th scope="col" class="text-end">Actions</th>
+      </tr>
+    </thead>
+    {% for run in runs %}{% include "v1/partials/data_updates_run_row.jinja" %}{% endfor %}
+  </table>
+</div>

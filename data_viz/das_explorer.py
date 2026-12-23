@@ -3,6 +3,7 @@ from sqlalchemy import func, cast, String, case
 
 # Internal Dependency Imports
 from data_viz import db
+from data_viz.completeness import last_month_of
 from data_viz.database.models import DasSamples, DasSampleDrugs, DasDrugCodes, DasQuant, DasNps
 from data_viz.das_filter_expr import compile_expression
 
@@ -60,9 +61,31 @@ def _quarter(column):
 # expression needs (applied once per query), `filter_values` marks a field whose distinct values
 # feed a dropdown header filter, `allow_star` enables the * "anything else" wildcard on a
 # "; "-joined list column (see das_filter_expr).
-def _field(label, expr, kind="text", joins=(), filter_values=False, width=None, allow_star=False):
+def _field(label, expr, kind="text", joins=(), filter_values=False, width=None, allow_star=False,
+           covered_by=None, lag_months=0):
     return {"label": label, "expr": expr, "kind": kind, "joins": tuple(joins),
-            "filter_values": filter_values, "width": width, "allow_star": allow_star}
+            "filter_values": filter_values, "width": width, "allow_star": allow_star,
+            "covered_by": covered_by, "lag_months": lag_months}
+
+
+# DAS "returned to client" lags "received" by ~38 days (p95 57), so the last two received-months
+# are still filling in when a monthly file lands. Confluence flags the same tail (CENSOR_MONTHS).
+RECEIVED_LAG_MONTHS = 2
+
+
+def _period(label, kind_expr, column, covered_by=None, lag_months=0):
+    """A date-kind pivot dimension. `covered_by` is the column whose newest value says how far the
+    data runs (the dimension's own column unless given): a period that ends after that month, less
+    `lag_months`, is not complete yet (see partial_keys)."""
+    return _field(label, kind_expr(column), kind="date",
+                  covered_by=column if covered_by is None else covered_by, lag_months=lag_months)
+
+
+def _received(label, kind_expr):
+    """A received-date dimension: samples are published once RETURNED, so coverage is read from the
+    return date and the last RECEIVED_LAG_MONTHS received-months are still filling in."""
+    return _period(label, kind_expr, DasSamples.date_received,
+                   covered_by=DasSamples.date_returned, lag_months=RECEIVED_LAG_MONTHS)
 
 
 _DRUG_NAME_QUANT = func.coalesce(DasDrugCodes.display_name, DasQuant.drug_code)
@@ -96,12 +119,12 @@ DATASETS = {
             # NULL city stays NULL so those rows still land in the "Unknown" bucket.
             "city": _field("City", case((DasSamples.city.is_(None), None),
                                         else_=DasSamples.city + ", " + DasSamples.province)),
-            "month_returned": _field("Month Returned", _month(DasSamples.date_returned), kind="date"),
-            "month_received": _field("Month Received", _month(DasSamples.date_received), kind="date"),
-            "year_returned": _field("Year Returned", _year(DasSamples.date_returned), kind="date"),
-            "year_received": _field("Year Received", _year(DasSamples.date_received), kind="date"),
-            "quarter_returned": _field("Quarter Returned", _quarter(DasSamples.date_returned), kind="date"),
-            "quarter_received": _field("Quarter Received", _quarter(DasSamples.date_received), kind="date"),
+            "month_returned": _period("Month Returned", _month, DasSamples.date_returned),
+            "month_received": _received("Month Received", _month),
+            "year_returned": _period("Year Returned", _year, DasSamples.date_returned),
+            "year_received": _received("Year Received", _year),
+            "quarter_returned": _period("Quarter Returned", _quarter, DasSamples.date_returned),
+            "quarter_received": _received("Quarter Received", _quarter),
             "public_health": _field("Public Health Sample", _yes_no(DasSamples.public_health), kind="bool"),
             "contains_nps": _field("Contains NPS", _yes_no(DasSamples.contains_nps), kind="bool"),
             "drug": _field("Drug Identified", func.coalesce(DasDrugCodes.display_name, DasSampleDrugs.drug_code),
@@ -136,9 +159,9 @@ DATASETS = {
         "default_sort": [DasQuant.date_returned.desc(), DasQuant.sample_number],
         "pivot_dims": {
             "province": _field("Province/Territory", DasQuant.province, kind="select"),
-            "month_returned": _field("Month Returned", _month(DasQuant.date_returned), kind="date"),
-            "year_returned": _field("Year Returned", _year(DasQuant.date_returned), kind="date"),
-            "quarter_returned": _field("Quarter Returned", _quarter(DasQuant.date_returned), kind="date"),
+            "month_returned": _period("Month Returned", _month, DasQuant.date_returned),
+            "year_returned": _period("Year Returned", _year, DasQuant.date_returned),
+            "quarter_returned": _period("Quarter Returned", _quarter, DasQuant.date_returned),
             "drug": _field("Drug", _DRUG_NAME_QUANT, joins=("codes",)),
             "pharm_class": _field("Pharmacological Class", DasDrugCodes.pharm_class, joins=("codes",)),
             "units": _field("Units", DasQuant.units, kind="select"),
@@ -165,9 +188,9 @@ DATASETS = {
         "default_sort": [DasNps.finding_date.desc(), DasNps.sample_number],
         "pivot_dims": {
             "province": _field("Province/Territory", DasNps.province, kind="select"),
-            "month_found": _field("Month Found", _month(DasNps.finding_date), kind="date"),
-            "year_found": _field("Year Found", _year(DasNps.finding_date), kind="date"),
-            "quarter_found": _field("Quarter Found", _quarter(DasNps.finding_date), kind="date"),
+            "month_found": _period("Month Found", _month, DasNps.finding_date),
+            "year_found": _period("Year Found", _year, DasNps.finding_date),
+            "quarter_found": _period("Quarter Found", _quarter, DasNps.finding_date),
             "substance_name": _field("Substance", DasNps.substance_name),
             "pharm_class": _field("Pharmacological Class", DasDrugCodes.pharm_class, joins=("codes",)),
         },
@@ -265,12 +288,28 @@ def query_rows(dataset_key, page, size, sort, filters):
     }
 
 
+def partial_keys(spec, keys):
+    """The period keys of a date-kind pivot dimension that are not complete yet: the ones that end
+    after the newest month the data covers (the monthly files are whole months, so that month
+    itself is complete), less the dimension's lag. The whole table is asked, not the filtered rows:
+    a filter narrows what is counted, not how far the data runs. [] for any other dimension."""
+    if spec is None or spec.get("covered_by") is None:
+        return []
+    newest = db.session.query(func.max(spec["covered_by"])).scalar()
+    if newest is None:
+        return []
+    index = newest.year * 12 + (newest.month - 1) - spec["lag_months"]
+    done = (index // 12, index % 12 + 1)
+    return [key for key in keys if (last_month_of(key) or done) > done]
+
+
 def query_pivot(dataset_key, rows_field, cols_field, filters, measure_key,
                  rows_cap=PIVOT_MAX_ROWS, cols_cap=PIVOT_MAX_COLS, extra_where=()):
     """Pivot aggregation: GROUP BY the chosen dimension(s), aggregate the chosen measure.
 
     Returns {"rows": [...], "cols": [...], "cells": [[value|None per col] per row], "measure":
-    label, "truncated": bool}. Categories beyond the top PIVOT_MAX_* by measure total are clipped
+    label, "truncated": bool, "partial": {"rows": [...], "cols": [...]}} -- `partial` names the
+    period keys that are not complete yet (see partial_keys), so the charts can draw them apart. Categories beyond the top PIVOT_MAX_* by measure total are clipped
     (flagged) so a city- or drug-grained pivot can't ship thousands of traces. `rows_cap` lets the
     map charts opt up to PIVOT_MAX_ROWS_GEO (a map plots every place, not a top-N); `cols_cap`
     similarly lets a map's date-dimension Columns (its time-slider frames) opt up to
@@ -331,6 +370,7 @@ def query_pivot(dataset_key, rows_field, cols_field, filters, measure_key,
         "cells": [[cells.get((r, c)) for c in col_keys] for r in row_keys],
         "measure": measure["label"],
         "truncated": rows_truncated or cols_truncated,
+        "partial": {"rows": partial_keys(row_spec, row_keys), "cols": partial_keys(col_spec, col_keys)},
     }
 
 

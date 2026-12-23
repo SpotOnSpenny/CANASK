@@ -1,0 +1,1896 @@
+{
+ "ottawa": {
+  "breakdowns": [],
+  "layers": [
+   {
+    "bases": [
+     {
+      "key": "rate",
+      "label": "Rate",
+      "unit": "calls per 100,000 residents"
+     },
+     {
+      "key": "count",
+      "label": "Count",
+      "unit": "calls"
+     }
+    ],
+    "domain": "harm",
+    "floor": 0,
+    "key": "paramedic",
+    "label": "Paramedic calls for suspected overdose",
+    "note": "Small counts are not published.",
+    "short": "Paramedic calls",
+    "src": "paramedic",
+    "timed": false
+   },
+   {
+    "bases": [
+     {
+      "key": "rate",
+      "label": "Rate",
+      "unit": "visits per 100,000 residents a year"
+     },
+     {
+      "key": "count",
+      "label": "Count",
+      "unit": "visits over the 5 years"
+     }
+    ],
+    "domain": "harm",
+    "floor": 0,
+    "key": "ed",
+    "label": "Emergency department visits for overdose (confirmed)",
+    "note": "Counted by where the patient lives. Small counts are not published.",
+    "short": "ED visits (confirmed)",
+    "src": "ed_hood",
+    "timed": false
+   },
+   {
+    "bases": [
+     {
+      "key": "count",
+      "label": "Count",
+      "unit": "deaths over the 5 years"
+     }
+    ],
+    "domain": "harm",
+    "floor": 0,
+    "key": "deaths",
+    "label": "Opioid toxicity deaths (confirmed)",
+    "note": "Counted by where the death happened. Some counts are fractional, and we are checking why with Ottawa Public Health.",
+    "short": "Deaths (confirmed)",
+    "src": "deaths_hood",
+    "timed": false
+   },
+   {
+    "bases": [
+     {
+      "key": "count",
+      "label": "Total",
+      "unit": "needles recovered"
+     },
+     {
+      "key": "permonth",
+      "label": "Per month",
+      "unit": "needles a month on average"
+     }
+    ],
+    "domain": "int",
+    "floor": 0,
+    "key": "needles",
+    "label": "Needles recovered from public places",
+    "note": "A neighbourhood with no needles recorded counts as zero.",
+    "short": "Needles recovered",
+    "src": "needles",
+    "timed": true
+   }
+  ],
+  "name": "Ottawa",
+  "series": {
+   "confirmed_deaths_quarterly": "quarter",
+   "confirmed_ed_monthly": "month",
+   "deaths_weekly": "week",
+   "dropbox_monthly": "month",
+   "ed_weekly": "week",
+   "needles_monthly": "month",
+   "paramedic_weekly": "week"
+  },
+  "sources": {
+   "confirmed_deaths": {
+    "cadence": "Quarterly, several months after the fact",
+    "url": "https://open.ottawa.ca/datasets/ottawa::confirmed-opioid-related-deaths-of-ottawa-residents-/about",
+    "via": "Open Ottawa",
+    "what": "Confirmed Opioid related Deaths of Ottawa Residents",
+    "who": "Ottawa Public Health"
+   },
+   "confirmed_ed": {
+    "cadence": "Monthly, several months after the fact",
+    "url": "https://open.ottawa.ca/datasets/ottawa::confirmed-opioid-overdose-ed-visits-in-ottawa/about",
+    "via": "Open Ottawa",
+    "what": "Confirmed Opioid Overdose ED Visits in Ottawa",
+    "who": "Ottawa Public Health"
+   },
+   "das": {
+    "cadence": "Monthly",
+    "url": "https://www.canada.ca/en/health-canada/services/health-concerns/controlled-substances-precursor-chemicals/drug-analysis-service.html",
+    "via": null,
+    "what": "Drug Analysis Service",
+    "who": "Health Canada"
+   },
+   "deaths_hood": {
+    "cadence": "One figure for a five-year window",
+    "url": "https://open.ottawa.ca/datasets/ottawa::confirmed-opioid-toxicity-deaths-of-ottawa-residents-by-ons-neighbourhood-of-incident/about",
+    "via": "Open Ottawa",
+    "what": "Confirmed opioid toxicity deaths of Ottawa residents by ONS neighbourhood of incident",
+    "who": "Ottawa Public Health"
+   },
+   "deaths_weekly": {
+    "cadence": "Weekly, on Mondays",
+    "url": "https://open.ottawa.ca/datasets/ottawa::suspected-drug-overdose-deaths-in-ottawa/about",
+    "via": "Open Ottawa",
+    "what": "Suspected Drug Overdose Deaths in Ottawa",
+    "who": "Ottawa Public Health"
+   },
+   "dropbox": {
+    "cadence": "Monthly, a few months after the fact",
+    "url": "https://open.ottawa.ca/datasets/ottawa::needle-drop-box-data-by-month/about",
+    "via": "Open Ottawa",
+    "what": "Needle Drop Box Data by Month",
+    "who": "City of Ottawa"
+   },
+   "ed_hood": {
+    "cadence": "One figure for a five-year window",
+    "url": "https://open.ottawa.ca/datasets/ottawa::confirmed-drug-overdose-ed-visits-by-ons-neighbourhood-of-patient-/about",
+    "via": "Open Ottawa",
+    "what": "Confirmed Drug Overdose ED Visits by ONS Neighbourhood of Patient",
+    "who": "Ottawa Public Health"
+   },
+   "ed_weekly": {
+    "cadence": "Weekly, on Mondays",
+    "url": "https://open.ottawa.ca/datasets/ottawa::suspected-drug-overdose-emergency-department-visits-in-ottawa/about",
+    "via": "Open Ottawa",
+    "what": "Suspected Drug Overdose Emergency Department Visits in Ottawa",
+    "who": "Ottawa Public Health"
+   },
+   "needles": {
+    "cadence": "Monthly, a few months after the fact",
+    "url": "https://open.ottawa.ca/datasets/ottawa::recovered-needles-and-glass-pipes/about",
+    "via": "Open Ottawa",
+    "what": "Recovered Needles and Glass Pipes",
+    "who": "City of Ottawa"
+   },
+   "paramedic": {
+    "cadence": "Weekly",
+    "url": "https://www.ottawapublichealth.ca/statistics-and-reports/substance-use-health-and-overdose/ottawas-overdose-overview-dashboard/",
+    "via": "Ottawa Public Health",
+    "what": "Ottawa's Overdose Overview Dashboard",
+    "who": "Ottawa Paramedic Service"
+   }
+  },
+  "with_das": {
+   "about": [
+    {
+     "label": "Suspected overdose ED visits, weekly",
+     "measure": "ed"
+    },
+    {
+     "label": "Suspected overdose deaths, weekly",
+     "measure": "deaths"
+    },
+    {
+     "label": "Paramedic calls for suspected overdose, weekly and by neighbourhood",
+     "measure": "paramedic"
+    },
+    {
+     "label": "Confirmed opioid overdose ED visits, monthly",
+     "measure": "confirmed_ed"
+    },
+    {
+     "label": "Confirmed opioid-related deaths, quarterly",
+     "measure": "confirmed_deaths"
+    },
+    {
+     "label": "Confirmed overdose ED visits by neighbourhood",
+     "layer": "ed",
+     "src": "ed_hood"
+    },
+    {
+     "label": "Confirmed opioid toxicity deaths by neighbourhood",
+     "layer": "deaths",
+     "src": "deaths_hood"
+    },
+    {
+     "label": "Needles recovered, monthly and by neighbourhood",
+     "measure": "needles"
+    },
+    {
+     "label": "Needle drop boxes, monthly",
+     "measure": "dropbox"
+    },
+    {
+     "label": "Seized drug exhibits",
+     "measure": "das"
+    }
+   ],
+   "credits": "Ottawa Public Health, the Ottawa Paramedic Service, the City of Ottawa and Health Canada.",
+   "disclaimer": "These organizations did not review this report and are not responsible for how it presents or interprets their data. Suspected counts are preliminary and change as cases are confirmed. The organizations withhold small counts to protect privacy.",
+   "lead": [
+    "deaths",
+    "ed",
+    "paramedic",
+    "das",
+    "needles"
+   ],
+   "measures": {
+    "confirmed_deaths": {
+     "bars": true,
+     "color": "deaths",
+     "domain": "harm",
+     "layer": "deaths",
+     "name": "Confirmed opioid-related deaths",
+     "series": "confirmed_deaths_quarterly",
+     "short": "Confirmed opioid-related deaths",
+     "src": "confirmed_deaths",
+     "sub": "Quarterly counts for Ottawa residents. They cover opioids only and are confirmed months later.",
+     "unit": "deaths"
+    },
+    "confirmed_ed": {
+     "bars": true,
+     "color": "ed",
+     "domain": "harm",
+     "layer": "ed",
+     "name": "Confirmed opioid overdose ED visits",
+     "series": "confirmed_ed_monthly",
+     "short": "Confirmed opioid overdose ED visits",
+     "src": "confirmed_ed",
+     "sub": "Monthly counts from hospital records. They cover opioids only and are confirmed months later.",
+     "unit": "visits"
+    },
+    "das": {
+     "bars": true,
+     "color": "das",
+     "domain": "supply",
+     "layer": null,
+     "name": "Seized drug exhibits analysed",
+     "series": "das_monthly",
+     "short": "Seized drug exhibits",
+     "src": "das",
+     "sub": "Exhibits submitted from Ottawa to Health Canada's Drug Analysis Service, by the month received. The latest months are left out until their results are back.",
+     "unit": "exhibits"
+    },
+    "deaths": {
+     "bars": false,
+     "color": "deaths",
+     "domain": "harm",
+     "layer": null,
+     "name": "Suspected overdose deaths",
+     "series": "deaths_weekly",
+     "short": "Deaths (suspected)",
+     "src": "deaths_weekly",
+     "sub": "Based on the scene or early autopsy findings. A week the source leaves out is drawn as a gap.",
+     "unit": "deaths"
+    },
+    "dropbox": {
+     "bars": false,
+     "color": "dropbox",
+     "domain": "int",
+     "layer": null,
+     "name": "Needle drop boxes",
+     "series": "dropbox_monthly",
+     "short": "Needle drop boxes",
+     "src": "dropbox",
+     "sub": "Weight collected from public drop boxes each month.",
+     "unit": "kg"
+    },
+    "ed": {
+     "bars": false,
+     "color": "ed",
+     "domain": "harm",
+     "layer": null,
+     "name": "Emergency department visits for suspected overdose",
+     "series": "ed_weekly",
+     "short": "ED visits (suspected)",
+     "src": "ed_weekly",
+     "sub": "Counted from the complaint recorded at triage. Some of these visits turn out not to be overdoses.",
+     "unit": "visits"
+    },
+    "needles": {
+     "bars": true,
+     "color": "needles",
+     "domain": "int",
+     "layer": "needles",
+     "name": "Needles recovered from public places",
+     "series": "needles_monthly",
+     "short": "Needles recovered",
+     "src": "needles",
+     "sub": "Collected by Needle Hunters, city staff and residents.",
+     "unit": "needles"
+    },
+    "paramedic": {
+     "bars": false,
+     "color": "paramedic",
+     "domain": "harm",
+     "layer": "paramedic",
+     "name": "Paramedic calls for suspected overdose",
+     "series": "paramedic_weekly",
+     "short": "Paramedic calls",
+     "src": "paramedic",
+     "sub": "From the Ottawa Public Health dashboard, which shows the most recent year.",
+     "unit": "calls"
+    }
+   },
+   "overview_note": [
+    "Weekly figures are suspected cases. ",
+    "They are revised as cases are confirmed, and the newest weeks change the most."
+   ],
+   "range_measure": "ed",
+   "summary": "Supply signals, harms and interventions. Updated weekly.",
+   "tabs": [
+    {
+     "domain": "supply",
+     "key": "surveillance",
+     "label": "Supply signals",
+     "layer": "",
+     "ranged": false,
+     "sections": [
+      {
+       "dot": null,
+       "heading": "What is in the seized drug supply",
+       "items": [
+        {
+         "height": 170,
+         "measure": "das",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "strong": "We have not audited these figures for Ottawa yet. ",
+         "text": "Federal agencies based in Ottawa also submit drugs seized elsewhere. Read these as exhibits submitted from Ottawa, which may differ from what circulates here.",
+         "type": "note"
+        }
+       ],
+       "sub": "Police and border seizures are the only supply signal available for Ottawa today."
+      },
+      {
+       "dot": null,
+       "heading": "Most often identified",
+       "items": [
+        {
+         "type": "ranking"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": null,
+       "heading": "Not available for Ottawa yet",
+       "items": [
+        {
+         "rows": [
+          [
+           "Drug checking",
+           "Samples brought in by people who use drugs, which give the closest view of the street supply."
+          ],
+          [
+           "Wastewater",
+           "Substances measured in sewage, across the whole city."
+          ]
+         ],
+         "type": "pending"
+        }
+       ],
+       "sub": null
+      }
+     ]
+    },
+    {
+     "domain": "harm",
+     "key": "harms",
+     "label": "Harms",
+     "layer": "paramedic",
+     "ranged": true,
+     "sections": [
+      {
+       "dot": null,
+       "heading": "How the harm measures fit together",
+       "items": [
+        {
+         "levels": [
+          [
+           "Suspected deaths",
+           "deaths"
+          ],
+          [
+           "Emergency department visits",
+           "ed"
+          ],
+          [
+           "Paramedic calls",
+           "paramedic"
+          ]
+         ],
+         "notes": [
+          "Two levels are not drawn because there is no count for them: hospitalizations (not collected yet) and overdoses where nobody called for help.",
+          "Adapted from the overdose surveillance pyramid by the University of Alberta, the Canadian Centre on Substance Use and Addiction and the University of Calgary."
+         ],
+         "type": "pyramid"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": "deaths",
+       "heading": "Deaths",
+       "items": [
+        {
+         "height": 150,
+         "measure": "deaths",
+         "ranged": true,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 150,
+         "measure": "confirmed_deaths",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": "ed",
+       "heading": "Emergency department visits",
+       "items": [
+        {
+         "height": 150,
+         "measure": "ed",
+         "ranged": true,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 150,
+         "measure": "confirmed_ed",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": "paramedic",
+       "heading": "Paramedic calls",
+       "items": [
+        {
+         "height": 150,
+         "measure": "paramedic",
+         "ranged": true,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": null,
+       "heading": "Collected but not shown yet",
+       "items": [
+        {
+         "rows": [
+          [
+           "Police calls for overdose",
+           "Ottawa Police publish these yearly. They overlap with paramedic calls, and we have not decided how to show them."
+          ]
+         ],
+         "type": "pending"
+        }
+       ],
+       "sub": null
+      }
+     ]
+    },
+    {
+     "domain": "int",
+     "key": "interventions",
+     "label": "Interventions",
+     "layer": "needles",
+     "ranged": false,
+     "sections": [
+      {
+       "dot": null,
+       "heading": "Needle recovery",
+       "items": [
+        {
+         "height": 170,
+         "measure": "needles",
+         "ranged": false,
+         "scrub": "needles",
+         "type": "chart"
+        },
+        {
+         "height": 140,
+         "hint": "Select a neighbourhood on the map to add its own monthly count here.",
+         "layer": "needles",
+         "measure": "needles",
+         "name": "Needles recovered in {name}",
+         "sub": "The same count for the neighbourhood selected on the map.",
+         "type": "hood_chart"
+        },
+        {
+         "height": 140,
+         "measure": "dropbox",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": "More needles recovered can mean more use or more collection. Point at the first chart to see that month on the map."
+      },
+      {
+       "dot": null,
+       "heading": "Not available for Ottawa yet",
+       "items": [
+        {
+         "rows": [
+          [
+           "Naloxone given",
+           "Police have recorded this on overdose calls since September 2020. We are holding it until the police data has been reviewed."
+          ],
+          [
+           "Supervised consumption visits",
+           "We have not found a public source yet."
+          ],
+          [
+           "Naloxone kits distributed",
+           "We have not found a public source yet."
+          ]
+         ],
+         "type": "pending"
+        }
+       ],
+       "sub": null
+      }
+     ]
+    }
+   ]
+  },
+  "without_das": {
+   "about": [
+    {
+     "label": "Suspected overdose ED visits, weekly",
+     "measure": "ed"
+    },
+    {
+     "label": "Suspected overdose deaths, weekly",
+     "measure": "deaths"
+    },
+    {
+     "label": "Paramedic calls for suspected overdose, weekly and by neighbourhood",
+     "measure": "paramedic"
+    },
+    {
+     "label": "Confirmed opioid overdose ED visits, monthly",
+     "measure": "confirmed_ed"
+    },
+    {
+     "label": "Confirmed opioid-related deaths, quarterly",
+     "measure": "confirmed_deaths"
+    },
+    {
+     "label": "Confirmed overdose ED visits by neighbourhood",
+     "layer": "ed",
+     "src": "ed_hood"
+    },
+    {
+     "label": "Confirmed opioid toxicity deaths by neighbourhood",
+     "layer": "deaths",
+     "src": "deaths_hood"
+    },
+    {
+     "label": "Needles recovered, monthly and by neighbourhood",
+     "measure": "needles"
+    },
+    {
+     "label": "Needle drop boxes, monthly",
+     "measure": "dropbox"
+    }
+   ],
+   "credits": "Ottawa Public Health, the Ottawa Paramedic Service and the City of Ottawa.",
+   "disclaimer": "These organizations did not review this report and are not responsible for how it presents or interprets their data. Suspected counts are preliminary and change as cases are confirmed. The organizations withhold small counts to protect privacy.",
+   "lead": [
+    "deaths",
+    "ed",
+    "paramedic",
+    "needles"
+   ],
+   "measures": {
+    "confirmed_deaths": {
+     "bars": true,
+     "color": "deaths",
+     "domain": "harm",
+     "layer": "deaths",
+     "name": "Confirmed opioid-related deaths",
+     "series": "confirmed_deaths_quarterly",
+     "short": "Confirmed opioid-related deaths",
+     "src": "confirmed_deaths",
+     "sub": "Quarterly counts for Ottawa residents. They cover opioids only and are confirmed months later.",
+     "unit": "deaths"
+    },
+    "confirmed_ed": {
+     "bars": true,
+     "color": "ed",
+     "domain": "harm",
+     "layer": "ed",
+     "name": "Confirmed opioid overdose ED visits",
+     "series": "confirmed_ed_monthly",
+     "short": "Confirmed opioid overdose ED visits",
+     "src": "confirmed_ed",
+     "sub": "Monthly counts from hospital records. They cover opioids only and are confirmed months later.",
+     "unit": "visits"
+    },
+    "deaths": {
+     "bars": false,
+     "color": "deaths",
+     "domain": "harm",
+     "layer": null,
+     "name": "Suspected overdose deaths",
+     "series": "deaths_weekly",
+     "short": "Deaths (suspected)",
+     "src": "deaths_weekly",
+     "sub": "Based on the scene or early autopsy findings. A week the source leaves out is drawn as a gap.",
+     "unit": "deaths"
+    },
+    "dropbox": {
+     "bars": false,
+     "color": "dropbox",
+     "domain": "int",
+     "layer": null,
+     "name": "Needle drop boxes",
+     "series": "dropbox_monthly",
+     "short": "Needle drop boxes",
+     "src": "dropbox",
+     "sub": "Weight collected from public drop boxes each month.",
+     "unit": "kg"
+    },
+    "ed": {
+     "bars": false,
+     "color": "ed",
+     "domain": "harm",
+     "layer": null,
+     "name": "Emergency department visits for suspected overdose",
+     "series": "ed_weekly",
+     "short": "ED visits (suspected)",
+     "src": "ed_weekly",
+     "sub": "Counted from the complaint recorded at triage. Some of these visits turn out not to be overdoses.",
+     "unit": "visits"
+    },
+    "needles": {
+     "bars": true,
+     "color": "needles",
+     "domain": "int",
+     "layer": "needles",
+     "name": "Needles recovered from public places",
+     "series": "needles_monthly",
+     "short": "Needles recovered",
+     "src": "needles",
+     "sub": "Collected by Needle Hunters, city staff and residents.",
+     "unit": "needles"
+    },
+    "paramedic": {
+     "bars": false,
+     "color": "paramedic",
+     "domain": "harm",
+     "layer": "paramedic",
+     "name": "Paramedic calls for suspected overdose",
+     "series": "paramedic_weekly",
+     "short": "Paramedic calls",
+     "src": "paramedic",
+     "sub": "From the Ottawa Public Health dashboard, which shows the most recent year.",
+     "unit": "calls"
+    }
+   },
+   "overview_note": [
+    "Weekly figures are suspected cases. ",
+    "They are revised as cases are confirmed, and the newest weeks change the most."
+   ],
+   "range_measure": "ed",
+   "summary": "Supply signals, harms and interventions. Updated weekly.",
+   "tabs": [
+    {
+     "domain": "supply",
+     "key": "surveillance",
+     "label": "Supply signals",
+     "layer": "",
+     "ranged": false,
+     "sections": [
+      {
+       "dot": null,
+       "heading": "Not available for Ottawa yet",
+       "items": [
+        {
+         "rows": [
+          [
+           "Drug checking",
+           "Samples brought in by people who use drugs, which give the closest view of the street supply."
+          ],
+          [
+           "Wastewater",
+           "Substances measured in sewage, across the whole city."
+          ]
+         ],
+         "type": "pending"
+        }
+       ],
+       "sub": null
+      }
+     ]
+    },
+    {
+     "domain": "harm",
+     "key": "harms",
+     "label": "Harms",
+     "layer": "paramedic",
+     "ranged": true,
+     "sections": [
+      {
+       "dot": null,
+       "heading": "How the harm measures fit together",
+       "items": [
+        {
+         "levels": [
+          [
+           "Suspected deaths",
+           "deaths"
+          ],
+          [
+           "Emergency department visits",
+           "ed"
+          ],
+          [
+           "Paramedic calls",
+           "paramedic"
+          ]
+         ],
+         "notes": [
+          "Two levels are not drawn because there is no count for them: hospitalizations (not collected yet) and overdoses where nobody called for help.",
+          "Adapted from the overdose surveillance pyramid by the University of Alberta, the Canadian Centre on Substance Use and Addiction and the University of Calgary."
+         ],
+         "type": "pyramid"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": "deaths",
+       "heading": "Deaths",
+       "items": [
+        {
+         "height": 150,
+         "measure": "deaths",
+         "ranged": true,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 150,
+         "measure": "confirmed_deaths",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": "ed",
+       "heading": "Emergency department visits",
+       "items": [
+        {
+         "height": 150,
+         "measure": "ed",
+         "ranged": true,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 150,
+         "measure": "confirmed_ed",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": "paramedic",
+       "heading": "Paramedic calls",
+       "items": [
+        {
+         "height": 150,
+         "measure": "paramedic",
+         "ranged": true,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": null,
+       "heading": "Collected but not shown yet",
+       "items": [
+        {
+         "rows": [
+          [
+           "Police calls for overdose",
+           "Ottawa Police publish these yearly. They overlap with paramedic calls, and we have not decided how to show them."
+          ]
+         ],
+         "type": "pending"
+        }
+       ],
+       "sub": null
+      }
+     ]
+    },
+    {
+     "domain": "int",
+     "key": "interventions",
+     "label": "Interventions",
+     "layer": "needles",
+     "ranged": false,
+     "sections": [
+      {
+       "dot": null,
+       "heading": "Needle recovery",
+       "items": [
+        {
+         "height": 170,
+         "measure": "needles",
+         "ranged": false,
+         "scrub": "needles",
+         "type": "chart"
+        },
+        {
+         "height": 140,
+         "hint": "Select a neighbourhood on the map to add its own monthly count here.",
+         "layer": "needles",
+         "measure": "needles",
+         "name": "Needles recovered in {name}",
+         "sub": "The same count for the neighbourhood selected on the map.",
+         "type": "hood_chart"
+        },
+        {
+         "height": 140,
+         "measure": "dropbox",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": "More needles recovered can mean more use or more collection. Point at the first chart to see that month on the map."
+      },
+      {
+       "dot": null,
+       "heading": "Not available for Ottawa yet",
+       "items": [
+        {
+         "rows": [
+          [
+           "Naloxone given",
+           "Police have recorded this on overdose calls since September 2020. We are holding it until the police data has been reviewed."
+          ],
+          [
+           "Supervised consumption visits",
+           "We have not found a public source yet."
+          ],
+          [
+           "Naloxone kits distributed",
+           "We have not found a public source yet."
+          ]
+         ],
+         "type": "pending"
+        }
+       ],
+       "sub": null
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "winnipeg": {
+  "breakdowns": [
+   {
+    "cols": [
+     "Female",
+     "Male"
+    ],
+    "key": "opioids",
+    "label": "Opioids",
+    "rows": [
+     "Under 15",
+     "15 to 19",
+     "20 to 24",
+     "25 to 29",
+     "30 to 34",
+     "35 to 39",
+     "40 to 44",
+     "45 to 49",
+     "50 to 54",
+     "55 to 59",
+     "60 to 64",
+     "65 and over"
+    ],
+    "src": "wfps_substance",
+    "unit": "patients"
+   },
+   {
+    "cols": [
+     "Female",
+     "Male"
+    ],
+    "key": "meth",
+    "label": "Crystal meth",
+    "rows": [
+     "Under 15",
+     "15 to 19",
+     "20 to 24",
+     "25 to 29",
+     "30 to 34",
+     "35 to 39",
+     "40 to 44",
+     "45 to 49",
+     "50 to 54",
+     "55 to 59",
+     "60 to 64",
+     "65 and over"
+    ],
+    "src": "wfps_substance",
+    "unit": "patients"
+   },
+   {
+    "cols": [
+     "Female",
+     "Male"
+    ],
+    "key": "cocaine",
+    "label": "Cocaine",
+    "rows": [
+     "Under 15",
+     "15 to 19",
+     "20 to 24",
+     "25 to 29",
+     "30 to 34",
+     "35 to 39",
+     "40 to 44",
+     "45 to 49",
+     "50 to 54",
+     "55 to 59",
+     "60 to 64",
+     "65 and over"
+    ],
+    "src": "wfps_substance",
+    "unit": "patients"
+   },
+   {
+    "cols": [
+     "Female",
+     "Male"
+    ],
+    "key": "alcohol",
+    "label": "Alcohol",
+    "rows": [
+     "Under 15",
+     "15 to 19",
+     "20 to 24",
+     "25 to 29",
+     "30 to 34",
+     "35 to 39",
+     "40 to 44",
+     "45 to 49",
+     "50 to 54",
+     "55 to 59",
+     "60 to 64",
+     "65 and over"
+    ],
+    "src": "wfps_substance",
+    "unit": "patients"
+   },
+   {
+    "cols": [
+     "Female",
+     "Male"
+    ],
+    "key": "cannabis",
+    "label": "Cannabis",
+    "rows": [
+     "Under 15",
+     "15 to 19",
+     "20 to 24",
+     "25 to 29",
+     "30 to 34",
+     "35 to 39",
+     "40 to 44",
+     "45 to 49",
+     "50 to 54",
+     "55 to 59",
+     "60 to 64",
+     "65 and over"
+    ],
+    "src": "wfps_substance",
+    "unit": "patients"
+   },
+   {
+    "cols": [
+     "Female",
+     "Male"
+    ],
+    "key": "naloxone",
+    "label": "Naloxone given",
+    "rows": [
+     "Under 15",
+     "15 to 19",
+     "20 to 24",
+     "25 to 29",
+     "30 to 34",
+     "35 to 39",
+     "40 to 44",
+     "45 to 49",
+     "50 to 54",
+     "55 to 59",
+     "60 to 64",
+     "65 and over"
+    ],
+    "src": "wfps_naloxone",
+    "unit": "patients"
+   }
+  ],
+  "layers": [
+   {
+    "bases": [
+     {
+      "key": "count",
+      "label": "Count",
+      "unit": "patients"
+     }
+    ],
+    "domain": "harm",
+    "floor": 0,
+    "key": "opioids",
+    "label": "Paramedic patients with opioid use recorded",
+    "note": "Counted by where the paramedics were sent.",
+    "short": "Opioid patients",
+    "src": "wfps_substance",
+    "timed": true
+   },
+   {
+    "bases": [
+     {
+      "key": "count",
+      "label": "Count",
+      "unit": "patients"
+     }
+    ],
+    "domain": "harm",
+    "floor": 0,
+    "key": "naloxone",
+    "label": "Patients given naloxone by paramedics",
+    "note": "Counted by where the paramedics were sent.",
+    "short": "Naloxone given",
+    "src": "wfps_naloxone",
+    "timed": true
+   },
+   {
+    "bases": [
+     {
+      "key": "count",
+      "label": "Count",
+      "unit": "patients"
+     }
+    ],
+    "domain": "harm",
+    "floor": 0,
+    "key": "meth",
+    "label": "Paramedic patients with crystal meth use recorded",
+    "note": "Counted by where the paramedics were sent.",
+    "short": "Crystal meth patients",
+    "src": "wfps_substance",
+    "timed": true
+   },
+   {
+    "bases": [
+     {
+      "key": "count",
+      "label": "Count",
+      "unit": "patients"
+     }
+    ],
+    "domain": "harm",
+    "floor": 0,
+    "key": "alcohol",
+    "label": "Paramedic patients with alcohol use recorded",
+    "note": "Counted by where the paramedics were sent.",
+    "short": "Alcohol patients",
+    "src": "wfps_substance",
+    "timed": true
+   }
+  ],
+  "name": "Winnipeg",
+  "series": {
+   "alcohol_monthly": "month",
+   "cannabis_monthly": "month",
+   "cocaine_monthly": "month",
+   "kits_quarterly": "quarter",
+   "mb_deaths_quarterly": "quarter",
+   "mb_ed_quarterly": "quarter",
+   "meth_monthly": "month",
+   "naloxone_weekly": "week",
+   "opioids_weekly": "week"
+  },
+  "sources": {
+   "das": {
+    "cadence": "Monthly",
+    "url": "https://www.canada.ca/en/health-canada/services/health-concerns/controlled-substances-precursor-chemicals/drug-analysis-service.html",
+    "via": null,
+    "what": "Drug Analysis Service",
+    "who": "Health Canada"
+   },
+   "mb_report": {
+    "cadence": "Quarterly",
+    "url": "https://manitoba.ca/mh/srh-public-report.html",
+    "via": null,
+    "what": "Substance-related Harms Surveillance Report",
+    "who": "Manitoba Health"
+   },
+   "wfps_naloxone": {
+    "cadence": "Daily",
+    "url": "https://data.winnipeg.ca/Fire-and-Paramedic-Service/Naloxone-Administrations/qd6b-q49i",
+    "via": "City of Winnipeg Open Data",
+    "what": "Naloxone Administrations",
+    "who": "Winnipeg Fire Paramedic Service"
+   },
+   "wfps_substance": {
+    "cadence": "Daily",
+    "url": "https://data.winnipeg.ca/Fire-and-Paramedic-Service/Substance-Use/6x82-bz5y",
+    "via": "City of Winnipeg Open Data",
+    "what": "Substance Use",
+    "who": "Winnipeg Fire Paramedic Service"
+   }
+  },
+  "with_das": {
+   "about": [
+    {
+     "label": "Paramedic patients by substance: weekly, monthly, by neighbourhood, by age and gender",
+     "measure": "opioids"
+    },
+    {
+     "label": "Patients given naloxone: weekly, by neighbourhood, by age and gender",
+     "measure": "naloxone"
+    },
+    {
+     "label": "Take-home naloxone kits, quarterly",
+     "measure": "kits"
+    },
+    {
+     "label": "Deaths and overdose ED visits in Manitoba, quarterly",
+     "measure": "mb_deaths"
+    },
+    {
+     "label": "Seized drug exhibits",
+     "measure": "das"
+    }
+   ],
+   "credits": "The Winnipeg Fire Paramedic Service, Manitoba Health and Health Canada.",
+   "disclaimer": "These organizations did not review this report and are not responsible for how it presents or interprets their data. Paramedic records are entered by crews and can be corrected later. Contains information licensed under the Open Government Licence - Winnipeg.",
+   "lead": [
+    "opioids",
+    "naloxone",
+    "das",
+    "kits"
+   ],
+   "measures": {
+    "alcohol": {
+     "bars": false,
+     "color": "hosp",
+     "domain": "harm",
+     "layer": null,
+     "name": "Paramedic patients with alcohol use recorded",
+     "series": "alcohol_monthly",
+     "short": "Paramedic patients with alcohol use recorded",
+     "src": "wfps_substance",
+     "sub": null,
+     "unit": "patients"
+    },
+    "cannabis": {
+     "bars": false,
+     "color": "hosp",
+     "domain": "harm",
+     "layer": null,
+     "name": "Paramedic patients with cannabis use recorded",
+     "series": "cannabis_monthly",
+     "short": "Paramedic patients with cannabis use recorded",
+     "src": "wfps_substance",
+     "sub": null,
+     "unit": "patients"
+    },
+    "cocaine": {
+     "bars": false,
+     "color": "hosp",
+     "domain": "harm",
+     "layer": null,
+     "name": "Paramedic patients with cocaine use recorded",
+     "series": "cocaine_monthly",
+     "short": "Paramedic patients with cocaine use recorded",
+     "src": "wfps_substance",
+     "sub": null,
+     "unit": "patients"
+    },
+    "das": {
+     "bars": true,
+     "color": "das",
+     "domain": "supply",
+     "layer": null,
+     "name": "Seized drug exhibits analysed",
+     "series": "das_monthly",
+     "short": "Seized drug exhibits",
+     "src": "das",
+     "sub": "Exhibits submitted from Winnipeg to Health Canada's Drug Analysis Service, by the month received. The latest months are left out until their results are back.",
+     "unit": "exhibits"
+    },
+    "kits": {
+     "bars": true,
+     "color": "needles",
+     "domain": "int",
+     "layer": null,
+     "name": "Take-home naloxone kits distributed",
+     "series": "kits_quarterly",
+     "short": "Naloxone kits",
+     "src": "mb_report",
+     "sub": "Kits sent to distribution sites in the Winnipeg health region. Some are handed out elsewhere.",
+     "unit": "kits"
+    },
+    "mb_deaths": {
+     "bars": true,
+     "color": "deaths",
+     "domain": "harm",
+     "layer": null,
+     "name": "Substance-related deaths in Manitoba",
+     "series": "mb_deaths_quarterly",
+     "short": "Substance-related deaths in Manitoba",
+     "src": "mb_report",
+     "sub": "All of Manitoba, by quarter. Recent quarters rise as more deaths are confirmed.",
+     "unit": "deaths"
+    },
+    "mb_ed": {
+     "bars": true,
+     "color": "ed",
+     "domain": "harm",
+     "layer": null,
+     "name": "Emergency department visits for overdose in Manitoba",
+     "series": "mb_ed_quarterly",
+     "short": "Emergency department visits for overdose in Manitoba",
+     "src": "mb_report",
+     "sub": "All of Manitoba, by quarter.",
+     "unit": "visits"
+    },
+    "meth": {
+     "bars": false,
+     "color": "hosp",
+     "domain": "harm",
+     "layer": null,
+     "name": "Paramedic patients with crystal meth use recorded",
+     "series": "meth_monthly",
+     "short": "Paramedic patients with crystal meth use recorded",
+     "src": "wfps_substance",
+     "sub": null,
+     "unit": "patients"
+    },
+    "naloxone": {
+     "bars": false,
+     "color": "ed",
+     "domain": "harm",
+     "layer": "naloxone",
+     "name": "Patients given naloxone by paramedics",
+     "series": "naloxone_weekly",
+     "short": "Naloxone given",
+     "src": "wfps_naloxone",
+     "sub": "Each patient is counted once, however many doses were given.",
+     "unit": "patients"
+    },
+    "opioids": {
+     "bars": false,
+     "color": "paramedic",
+     "domain": "harm",
+     "layer": "opioids",
+     "name": "Paramedic patients with opioid use recorded",
+     "series": "opioids_weekly",
+     "short": "Opioid patients",
+     "src": "wfps_substance",
+     "sub": "Patients for whom a paramedic crew recorded opioid use. A patient with two substances recorded is counted under each.",
+     "unit": "patients"
+    }
+   },
+   "overview_note": [
+    "Paramedic figures count patients. ",
+    "A call can have more than one patient, and the newest days can still change."
+   ],
+   "range_measure": "opioids",
+   "summary": "Supply signals, harms and interventions. Updated daily.",
+   "tabs": [
+    {
+     "domain": "supply",
+     "key": "surveillance",
+     "label": "Supply signals",
+     "layer": "",
+     "ranged": false,
+     "sections": [
+      {
+       "dot": null,
+       "heading": "What is in the seized drug supply",
+       "items": [
+        {
+         "height": 170,
+         "measure": "das",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "strong": "We have not audited these figures for Winnipeg yet. ",
+         "text": "Read these as exhibits submitted from Winnipeg, which may differ from what circulates here.",
+         "type": "note"
+        }
+       ],
+       "sub": "Police and border seizures are the only supply signal available for Winnipeg today."
+      },
+      {
+       "dot": null,
+       "heading": "Most often identified",
+       "items": [
+        {
+         "type": "ranking"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": null,
+       "heading": "Not available for Winnipeg yet",
+       "items": [
+        {
+         "rows": [
+          [
+           "Drug checking",
+           "Street Connections publishes results each quarter. Showing them here needs the health authority's permission."
+          ],
+          [
+           "Wastewater",
+           "We have not found public measurements for Winnipeg."
+          ]
+         ],
+         "type": "pending"
+        }
+       ],
+       "sub": null
+      }
+     ]
+    },
+    {
+     "domain": "harm",
+     "key": "harms",
+     "label": "Harms",
+     "layer": "opioids",
+     "ranged": true,
+     "sections": [
+      {
+       "dot": "opioids",
+       "heading": "Opioids",
+       "items": [
+        {
+         "height": 150,
+         "measure": "opioids",
+         "ranged": true,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 150,
+         "measure": "naloxone",
+         "ranged": true,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": null,
+       "heading": "Who the patients are",
+       "items": [
+        {
+         "keys": [
+          "opioids",
+          "naloxone",
+          "meth",
+          "cocaine",
+          "alcohol",
+          "cannabis"
+         ],
+         "type": "breakdown"
+        }
+       ],
+       "sub": "By the age and gender the crew recorded."
+      },
+      {
+       "dot": null,
+       "heading": "Other substances",
+       "items": [
+        {
+         "height": 120,
+         "measure": "meth",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 120,
+         "measure": "cocaine",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 120,
+         "measure": "alcohol",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 120,
+         "measure": "cannabis",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": "A patient with two substances recorded is counted under each."
+      },
+      {
+       "dot": null,
+       "heading": "Across Manitoba",
+       "items": [
+        {
+         "height": 140,
+         "measure": "mb_deaths",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 140,
+         "measure": "mb_ed",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": "Deaths and emergency department visits are published for the province as a whole."
+      },
+      {
+       "dot": null,
+       "heading": "Not available for Winnipeg yet",
+       "items": [
+        {
+         "rows": [
+          [
+           "Deaths in Winnipeg",
+           "Manitoba publishes these for the province as a whole."
+          ],
+          [
+           "Emergency department visits in Winnipeg",
+           "Manitoba publishes these for the province as a whole."
+          ]
+         ],
+         "type": "pending"
+        }
+       ],
+       "sub": null
+      }
+     ]
+    },
+    {
+     "domain": "int",
+     "key": "interventions",
+     "label": "Interventions",
+     "layer": "",
+     "ranged": false,
+     "sections": [
+      {
+       "dot": null,
+       "heading": "Take-home naloxone",
+       "items": [
+        {
+         "height": 170,
+         "measure": "kits",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": null,
+       "heading": "Not available for Winnipeg yet",
+       "items": [
+        {
+         "rows": [
+          [
+           "Needles reported to 311",
+           "The city publishes these on its open data site. We do not collect them yet."
+          ],
+          [
+           "Supervised consumption visits",
+           "We have not found a public source yet."
+          ]
+         ],
+         "type": "pending"
+        }
+       ],
+       "sub": null
+      }
+     ]
+    }
+   ]
+  },
+  "without_das": {
+   "about": [
+    {
+     "label": "Paramedic patients by substance: weekly, monthly, by neighbourhood, by age and gender",
+     "measure": "opioids"
+    },
+    {
+     "label": "Patients given naloxone: weekly, by neighbourhood, by age and gender",
+     "measure": "naloxone"
+    },
+    {
+     "label": "Take-home naloxone kits, quarterly",
+     "measure": "kits"
+    },
+    {
+     "label": "Deaths and overdose ED visits in Manitoba, quarterly",
+     "measure": "mb_deaths"
+    }
+   ],
+   "credits": "The Winnipeg Fire Paramedic Service and Manitoba Health.",
+   "disclaimer": "These organizations did not review this report and are not responsible for how it presents or interprets their data. Paramedic records are entered by crews and can be corrected later. Contains information licensed under the Open Government Licence - Winnipeg.",
+   "lead": [
+    "opioids",
+    "naloxone",
+    "kits"
+   ],
+   "measures": {
+    "alcohol": {
+     "bars": false,
+     "color": "hosp",
+     "domain": "harm",
+     "layer": null,
+     "name": "Paramedic patients with alcohol use recorded",
+     "series": "alcohol_monthly",
+     "short": "Paramedic patients with alcohol use recorded",
+     "src": "wfps_substance",
+     "sub": null,
+     "unit": "patients"
+    },
+    "cannabis": {
+     "bars": false,
+     "color": "hosp",
+     "domain": "harm",
+     "layer": null,
+     "name": "Paramedic patients with cannabis use recorded",
+     "series": "cannabis_monthly",
+     "short": "Paramedic patients with cannabis use recorded",
+     "src": "wfps_substance",
+     "sub": null,
+     "unit": "patients"
+    },
+    "cocaine": {
+     "bars": false,
+     "color": "hosp",
+     "domain": "harm",
+     "layer": null,
+     "name": "Paramedic patients with cocaine use recorded",
+     "series": "cocaine_monthly",
+     "short": "Paramedic patients with cocaine use recorded",
+     "src": "wfps_substance",
+     "sub": null,
+     "unit": "patients"
+    },
+    "kits": {
+     "bars": true,
+     "color": "needles",
+     "domain": "int",
+     "layer": null,
+     "name": "Take-home naloxone kits distributed",
+     "series": "kits_quarterly",
+     "short": "Naloxone kits",
+     "src": "mb_report",
+     "sub": "Kits sent to distribution sites in the Winnipeg health region. Some are handed out elsewhere.",
+     "unit": "kits"
+    },
+    "mb_deaths": {
+     "bars": true,
+     "color": "deaths",
+     "domain": "harm",
+     "layer": null,
+     "name": "Substance-related deaths in Manitoba",
+     "series": "mb_deaths_quarterly",
+     "short": "Substance-related deaths in Manitoba",
+     "src": "mb_report",
+     "sub": "All of Manitoba, by quarter. Recent quarters rise as more deaths are confirmed.",
+     "unit": "deaths"
+    },
+    "mb_ed": {
+     "bars": true,
+     "color": "ed",
+     "domain": "harm",
+     "layer": null,
+     "name": "Emergency department visits for overdose in Manitoba",
+     "series": "mb_ed_quarterly",
+     "short": "Emergency department visits for overdose in Manitoba",
+     "src": "mb_report",
+     "sub": "All of Manitoba, by quarter.",
+     "unit": "visits"
+    },
+    "meth": {
+     "bars": false,
+     "color": "hosp",
+     "domain": "harm",
+     "layer": null,
+     "name": "Paramedic patients with crystal meth use recorded",
+     "series": "meth_monthly",
+     "short": "Paramedic patients with crystal meth use recorded",
+     "src": "wfps_substance",
+     "sub": null,
+     "unit": "patients"
+    },
+    "naloxone": {
+     "bars": false,
+     "color": "ed",
+     "domain": "harm",
+     "layer": "naloxone",
+     "name": "Patients given naloxone by paramedics",
+     "series": "naloxone_weekly",
+     "short": "Naloxone given",
+     "src": "wfps_naloxone",
+     "sub": "Each patient is counted once, however many doses were given.",
+     "unit": "patients"
+    },
+    "opioids": {
+     "bars": false,
+     "color": "paramedic",
+     "domain": "harm",
+     "layer": "opioids",
+     "name": "Paramedic patients with opioid use recorded",
+     "series": "opioids_weekly",
+     "short": "Opioid patients",
+     "src": "wfps_substance",
+     "sub": "Patients for whom a paramedic crew recorded opioid use. A patient with two substances recorded is counted under each.",
+     "unit": "patients"
+    }
+   },
+   "overview_note": [
+    "Paramedic figures count patients. ",
+    "A call can have more than one patient, and the newest days can still change."
+   ],
+   "range_measure": "opioids",
+   "summary": "Supply signals, harms and interventions. Updated daily.",
+   "tabs": [
+    {
+     "domain": "supply",
+     "key": "surveillance",
+     "label": "Supply signals",
+     "layer": "",
+     "ranged": false,
+     "sections": [
+      {
+       "dot": null,
+       "heading": "Not available for Winnipeg yet",
+       "items": [
+        {
+         "rows": [
+          [
+           "Drug checking",
+           "Street Connections publishes results each quarter. Showing them here needs the health authority's permission."
+          ],
+          [
+           "Wastewater",
+           "We have not found public measurements for Winnipeg."
+          ]
+         ],
+         "type": "pending"
+        }
+       ],
+       "sub": null
+      }
+     ]
+    },
+    {
+     "domain": "harm",
+     "key": "harms",
+     "label": "Harms",
+     "layer": "opioids",
+     "ranged": true,
+     "sections": [
+      {
+       "dot": "opioids",
+       "heading": "Opioids",
+       "items": [
+        {
+         "height": 150,
+         "measure": "opioids",
+         "ranged": true,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 150,
+         "measure": "naloxone",
+         "ranged": true,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": null,
+       "heading": "Who the patients are",
+       "items": [
+        {
+         "keys": [
+          "opioids",
+          "naloxone",
+          "meth",
+          "cocaine",
+          "alcohol",
+          "cannabis"
+         ],
+         "type": "breakdown"
+        }
+       ],
+       "sub": "By the age and gender the crew recorded."
+      },
+      {
+       "dot": null,
+       "heading": "Other substances",
+       "items": [
+        {
+         "height": 120,
+         "measure": "meth",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 120,
+         "measure": "cocaine",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 120,
+         "measure": "alcohol",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 120,
+         "measure": "cannabis",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": "A patient with two substances recorded is counted under each."
+      },
+      {
+       "dot": null,
+       "heading": "Across Manitoba",
+       "items": [
+        {
+         "height": 140,
+         "measure": "mb_deaths",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        },
+        {
+         "height": 140,
+         "measure": "mb_ed",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": "Deaths and emergency department visits are published for the province as a whole."
+      },
+      {
+       "dot": null,
+       "heading": "Not available for Winnipeg yet",
+       "items": [
+        {
+         "rows": [
+          [
+           "Deaths in Winnipeg",
+           "Manitoba publishes these for the province as a whole."
+          ],
+          [
+           "Emergency department visits in Winnipeg",
+           "Manitoba publishes these for the province as a whole."
+          ]
+         ],
+         "type": "pending"
+        }
+       ],
+       "sub": null
+      }
+     ]
+    },
+    {
+     "domain": "int",
+     "key": "interventions",
+     "label": "Interventions",
+     "layer": "",
+     "ranged": false,
+     "sections": [
+      {
+       "dot": null,
+       "heading": "Take-home naloxone",
+       "items": [
+        {
+         "height": 170,
+         "measure": "kits",
+         "ranged": false,
+         "scrub": null,
+         "type": "chart"
+        }
+       ],
+       "sub": null
+      },
+      {
+       "dot": null,
+       "heading": "Not available for Winnipeg yet",
+       "items": [
+        {
+         "rows": [
+          [
+           "Needles reported to 311",
+           "The city publishes these on its open data site. We do not collect them yet."
+          ],
+          [
+           "Supervised consumption visits",
+           "We have not found a public source yet."
+          ]
+         ],
+         "type": "pending"
+        }
+       ],
+       "sub": null
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

@@ -1,0 +1,85 @@
+{# The "On the site" half of the Compare page (data_updates.compare_site -> compare.site_effect):
+   the pages and charts whose values would change if this version were published. For the first
+   version of a source (`first`) it opens with every chart the file feeds, changed or not. #}
+{% if first and effect and effect.feeds %}
+{% set fed = effect.feeds|sum(attribute="charts", start=[])|length %}
+<p class="du-site-summary">This file feeds <strong>{{ fed }}</strong> chart{{ "" if fed == 1 else "s" }} on
+  <strong>{{ effect.feeds|length }}</strong> page{{ "" if effect.feeds|length == 1 else "s" }}.</p>
+<div class="table-responsive du-scroll mb-4">
+  <table class="table table-sm mb-0 du-table">
+    <thead><tr><th scope="col">Page</th><th scope="col">Chart</th><th scope="col" class="text-end">Values from this file</th></tr></thead>
+    <tbody>
+      {% for page in effect.feeds %}{% for chart in page.charts %}
+      <tr>
+        <td>{% if loop.first %}{% if page.url %}<a href="{{ page.url }}" target="_blank" rel="noopener">{{ page.label }}</a>{% else %}{{ page.label }}{% endif %}{% endif %}</td>
+        <td class="fw-semibold">{{ chart.name }}</td>
+        <td class="text-end">{{ "{:,}".format(chart["values"]) }}</td>
+      </tr>
+      {% endfor %}{% endfor %}
+    </tbody>
+  </table>
+</div>
+<h6 class="du-detail-title">Against what the site shows now</h6>
+{% endif %}
+{% if problem %}
+<p class="mb-1"><span class="badge bg-danger">Could not be built</span> The charts could not be rebuilt from this file, so
+  publishing it would fail the same way:</p>
+<pre class="du-error mb-0">{{ problem }}</pre>
+{% elif effect.note %}
+<p class="text-body-secondary mb-0">{{ effect.note }}</p>
+{% elif not effect.pages %}
+<p class="mb-0"><span class="badge bg-success">No change</span> Every chart keeps the values it has now. Publishing
+  this version changes nothing a visitor can see.</p>
+{% else %}
+{% set revised = effect.pages|sum(attribute="changed") %}
+{% set added = effect.pages|sum(attribute="added") %}
+{% set removed = effect.pages|sum(attribute="removed") %}
+<p class="du-site-summary">
+  <strong>{{ effect.pages|length }}</strong> page{{ "" if effect.pages|length == 1 else "s" }} would change:
+  <strong>{{ "{:,}".format(revised) }}</strong> value{{ "" if revised == 1 else "s" }} now on the site revised,
+  <strong>{{ "{:,}".format(added) }}</strong> new{% if removed %}, and <strong>{{ "{:,}".format(removed) }}</strong> removed{% endif %}.
+  {% if effect.unchanged %}<span class="text-body-secondary">No change on {{ effect.unchanged|join(", ") }}.</span>{% endif %}
+</p>
+<div class="du-pages">
+  {% for page in effect.pages %}
+  <details class="du-page">
+    <summary>
+      <span class="du-page-name">{{ page.label }}</span>
+      <span class="du-page-counts">
+        {% if page.changed %}{{ "{:,}".format(page.changed) }} revised{% endif %}{% if page.changed and page.added %} · {% endif %}
+        {% if page.added %}{{ "{:,}".format(page.added) }} new{% endif %}{% if page.removed %} · {{ "{:,}".format(page.removed) }} removed{% endif %}
+      </span>
+    </summary>
+    <div class="du-page-body">
+      <table class="table table-sm mb-2 du-table">
+        <thead><tr><th scope="col">Chart</th><th scope="col" class="text-end">Revised</th><th scope="col" class="text-end">New</th>
+          <th scope="col">For example</th></tr></thead>
+        <tbody>
+          {% for chart in page.charts %}
+          <tr>
+            <td class="fw-semibold">{{ chart.name }}</td>
+            <td class="text-end">{{ "{:,}".format(chart.changed) }}</td>
+            <td class="text-end">{{ "{:,}".format(chart.added) }}</td>
+            <td>
+              {% if chart.examples %}
+              <ul class="du-examples">
+                {% for e in chart.examples %}<li><span class="text-body-secondary">{{ e.what }}:</span> {{ e.old or "blank" }} → <strong>{{ e.new or "blank" }}</strong></li>{% endfor %}
+              </ul>
+              {% else %}<span class="text-body-secondary">New periods only; nothing shown now changes.</span>{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% if page.url %}<a class="small" href="{{ page.url }}" target="_blank" rel="noopener">Open {{ page.label }} as it is now <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a>{% endif %}
+    </div>
+  </details>
+  {% endfor %}
+</div>
+{% if effect.removed_examples %}
+<p class="small text-body-secondary mt-3 mb-1">Values on the site that this version no longer has (they would be removed), for example:</p>
+<ul class="du-examples">
+  {% for e in effect.removed_examples %}<li>{{ e.what }}: {{ e.old }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% endif %}

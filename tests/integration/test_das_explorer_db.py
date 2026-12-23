@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from data_viz.das_explorer import query_pivot, query_rows
+from data_viz.das_explorer import RECEIVED_LAG_MONTHS, query_pivot, query_rows
 
 from tests.factories import make_das_drug, make_das_nps, make_das_quant, make_das_sample
 
@@ -102,6 +102,44 @@ class TestQueryPivot:
     def test_city_keys_province_qualified(self, samples):
         result = query_pivot("id_all", "city", None, {}, "samples")
         assert "Toronto, ON" in result["rows"]
+
+
+class TestIncompletePeriods:
+    """`partial` names the period keys a pivot's date dimensions have not finished reporting: the
+    data in the `samples` fixture runs to June 2026."""
+
+    def test_the_newest_month_is_complete_its_quarter_and_year_are_as_far_as_the_data_runs(self, samples):
+        by_month = query_pivot("id_all", "month_returned", None, {}, "samples")
+        assert by_month["rows"] == ["2026-05", "2026-06"] and by_month["partial"]["rows"] == []
+        # June closes the second quarter; the year has six more months to come.
+        assert query_pivot("id_all", "quarter_returned", None, {}, "samples")["partial"]["rows"] == []
+        assert query_pivot("id_all", "year_returned", None, {}, "samples")["partial"]["rows"] == ["2026"]
+
+    def test_a_quarter_the_data_stops_inside_is_incomplete(self, samples):
+        make_das_sample(sample_number="S-9", date_returned=date(2026, 7, 3))
+        result = query_pivot("id_all", "quarter_returned", None, {}, "samples")
+        assert result["rows"] == ["2026-Q2", "2026-Q3"] and result["partial"]["rows"] == ["2026-Q3"]
+
+    def test_columns_are_marked_the_same_way(self, samples):
+        result = query_pivot("id_all", "province", "year_returned", {}, "samples")
+        assert result["partial"] == {"rows": [], "cols": ["2026"]}
+
+    def test_received_months_lag_the_returns(self, db_session):
+        """Samples are published once returned, so the last received-months are still filling in."""
+        assert RECEIVED_LAG_MONTHS == 2
+        for number, received in enumerate([date(2026, 3, 5), date(2026, 4, 5), date(2026, 5, 5), date(2026, 6, 5)]):
+            make_das_sample(sample_number=f"R-{number}", date_received=received, date_returned=date(2026, 6, 20))
+        result = query_pivot("id_all", "month_received", None, {}, "samples")
+        assert result["rows"] == ["2026-03", "2026-04", "2026-05", "2026-06"]
+        assert result["partial"]["rows"] == ["2026-05", "2026-06"]
+
+    def test_a_filter_does_not_move_how_far_the_data_runs(self, samples):
+        """Filtered to Toronto (last sample in May), June is still a month the data covers."""
+        result = query_pivot("id_all", "month_returned", None, {"city": "Toronto"}, "samples")
+        assert result["rows"] == ["2026-05"] and result["partial"]["rows"] == []
+
+    def test_no_data_nothing_is_marked(self, db_session):
+        assert query_pivot("id_all", "year_returned", None, {}, "samples")["partial"] == {"rows": [], "cols": []}
 
 
 class TestOtherDatasets:

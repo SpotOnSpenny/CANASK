@@ -240,6 +240,23 @@ def displayable_by_province(user, provinces):
     return result
 
 
+def visible_scopes_by_source(user):
+    """{data_source_id: {province scope, ...}} over every visual `user` may see: which sources they
+    have any access to, and on which pages. The same per-visual rule as allowed_visuals (visibility
+    level, grants, restricted sources, no orphaned drill children), for all provinces in one query.
+    Whether a page has data is not checked here; intersect with accessible_provinces for that."""
+    ctx = _viewer_context(user)
+    by_province = defaultdict(list)
+    for visual in Visuals.query.order_by(Visuals.id).all():
+        by_province[visual.province].append(visual)
+    scopes = defaultdict(set)
+    for province, visuals in by_province.items():
+        for visual in _filter_visible(visuals, ctx):
+            if visual.data_source_id is not None:
+                scopes[visual.data_source_id].add(province)
+    return dict(scopes)
+
+
 def accessible_provinces(user):
     """The set of provinces where the user can see at least one visual that has data -- used to gate
     the province nav links so a province whose every visual is hidden (RBAC) or empty (all

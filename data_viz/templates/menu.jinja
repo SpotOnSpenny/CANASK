@@ -21,6 +21,28 @@
 {# Confluence pairs the DAS data with a province visual, so its link needs both halves reachable. #}
 {% set confluence_available = 'canada-das' in accessible_provinces
    and (province_links | map(attribute=0) | select('in', accessible_provinces) | list | length > 0) %}
+{# Municipal Reports: the map, then one collapsible group per province holding a smaller link for
+   each city report this reader may open (the city's scope carries the report's single access
+   entry, see app_config/visuals/onOttawa.json). Each entry is (city scope, city, province). #}
+{% set municipal_links = [('ottawa', 'Ottawa', 'Ontario'), ('winnipeg', 'Winnipeg', 'Manitoba')] | selectattr(0, 'in', accessible_provinces) | list %}
+{% macro municipal_groups(prefix, link_class) %}
+{% for province, cities in municipal_links | groupby(2) %}
+{% set group_id = prefix ~ (province | lower | replace(' ', '-')) %}
+<button class="nav-group-toggle collapsed" type="button" data-bs-toggle="collapse"
+    data-bs-target="#{{ group_id }}" aria-expanded="false" aria-controls="{{ group_id }}">
+    {{ province }} <i class="bi bi-chevron-down" aria-hidden="true"></i>
+</button>
+<div id="{{ group_id }}" class="collapse nav-group">
+    {% for key, label, _ in cities %}
+    <a href="/v1/municipal/{{ key }}" hx-get="/v1/municipal/{{ key }}" hx-trigger="click"
+        hx-target="#content-div" hx-swap="innerHTML swap:1s settle:1s"
+        hx-push-url="/v1/municipal/{{ key }}" class="{{ link_class }}">
+        {{ label }}
+    </a>
+    {% endfor %}
+</div>
+{% endfor %}
+{% endmacro %}
 <div id="desktop-nav">
     <a class="rail-brand htmx-element" href="/" hx-get="/" hx-trigger="click" hx-target="#content-div"
         hx-swap="innerHTML swap:1s settle:1s" hx-push-url="/">
@@ -101,6 +123,28 @@
                 </div>
             </div>
         </div>
+        {% if municipal_links %}
+        <div class="accordion-item">
+            <h2 class="accordion-header" id="flush-headingMunicipal">
+                <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
+                    data-bs-target="#flush-collapseMunicipal" aria-expanded="false"
+                    aria-controls="flush-collapseMunicipal">
+                    <i class="bi bi-buildings nav-ic"></i>  Municipal Reports
+                </button>
+            </h2>
+            <div id="flush-collapseMunicipal" class="accordion-collapse collapse"
+                aria-labelledby="flush-headingMunicipal" data-bs-parent="#accordionFlushMenu">
+                <div class="accordion-body bg-transparent p-0">
+                    <a href="/v1/municipal" hx-get="/v1/municipal" hx-trigger="click"
+                        hx-target="#content-div" hx-swap="innerHTML swap:1s settle:1s"
+                        hx-push-url="/v1/municipal" class="nav-link htmx-element accordion-innard">
+                        Map
+                    </a>
+                    {{ municipal_groups('muni-nav-', 'nav-link htmx-element accordion-innard') }}
+                </div>
+            </div>
+        </div>
+        {% endif %}
     </div>
     {% endif %}
 
@@ -109,7 +153,11 @@
     <hr>
 
     {% if current_user.is_authenticated %}
-    <p class="rail-section-label">Account</p>
+    {# This section holds a user's own account page AND the pages for managing users, groups, data
+       and the site, so it is only called plain "Account" for someone who has none of those. The
+       mobile menu below uses the same test. #}
+    {% set manages = nav_perms.manage_users or nav_perms.manage_data or nav_perms.site_admin or data_updates_visible %}
+    <p class="rail-section-label">{{ "Account & management" if manages else "Account" }}</p>
     <a href="/v1/account" hx-get="/v1/account" hx-trigger="click" hx-target="#content-div"
         hx-swap="innerHTML swap:1s settle:1s" hx-push-url="/v1/account" class="nav-link htmx-element">
         <i class="bi bi-person-circle nav-ic"></i>My account
@@ -142,6 +190,12 @@
     <a href="/v1/admin/feedback" hx-get="/v1/admin/feedback" hx-trigger="click" hx-target="#content-div"
         hx-swap="innerHTML swap:1s settle:1s" hx-push-url="/v1/admin/feedback" class="nav-link htmx-element">
         <i class="bi bi-chat-left-text nav-ic"></i>Feedback
+    </a>
+    {% endif %}
+    {% if data_updates_visible %}
+    <a href="/v1/admin/data-updates" hx-get="/v1/admin/data-updates" hx-trigger="click" hx-target="#content-div"
+        hx-swap="innerHTML swap:1s settle:1s" hx-push-url="/v1/admin/data-updates" class="nav-link htmx-element">
+        <i class="bi bi-arrow-repeat nav-ic"></i>Data Updates
     </a>
     {% endif %}
     <button type="button" hx-post="/v1/logout" hx-trigger="click"
@@ -206,8 +260,16 @@
         </a>
         {% endif %}
         {% endfor %}
+        {% if municipal_links %}
+        <h2 class="nav-title">Municipal Reports</h2>
+        <a href="/v1/municipal" hx-get="/v1/municipal" hx-trigger="click" hx-target="#content-div"
+            hx-swap="innerHTML swap:1s settle:1s" hx-push-url="/v1/municipal" class="mobile-nav-link htmx-element">
+            Map
+        </a>
+        {{ municipal_groups('muni-mnav-', 'mobile-nav-link htmx-element') }}
+        {% endif %}
         {% if current_user.is_authenticated %}
-        <h2 class="nav-title">Account</h2>
+        <h2 class="nav-title">{{ "Account & management" if nav_perms.manage_users or nav_perms.manage_data or nav_perms.site_admin or data_updates_visible else "Account" }}</h2>
         <a href="/v1/account" hx-get="/v1/account" hx-trigger="click" hx-target="#content-div"
             hx-swap="innerHTML swap:1s settle:1s" hx-push-url="/v1/account" class="mobile-nav-link htmx-element">
             My account
@@ -234,6 +296,12 @@
             Feedback
         </a>
         {% endif %}
+        {% endif %}
+        {% if data_updates_visible %}
+        <a href="/v1/admin/data-updates" hx-get="/v1/admin/data-updates" hx-trigger="click" hx-target="#content-div"
+            hx-swap="innerHTML swap:1s settle:1s" hx-push-url="/v1/admin/data-updates" class="mobile-nav-link htmx-element">
+            Data Updates
+        </a>
         {% endif %}
         {% if not current_user.is_authenticated %}
         <h2 class="nav-title">Account</h2>

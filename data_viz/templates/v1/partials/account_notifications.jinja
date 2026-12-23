@@ -1,0 +1,84 @@
+{# The Notifications tab of My account (auth.account_notifications, data_scraping/notify.py).
+   - Every signed-in user: one switch per data source they have access to. On a morning when a
+     followed source has a new version live on the site, they get ONE email listing them.
+   - Site admins only: the nightly pipeline report (what ran, what was held or failed).
+   Each switch is its own form posting on change; the answer is the whole account card again, and
+   htmx puts the focus back on the switch because its id is stable. An unchecked box is absent
+   from a form, so `source` / `report_form` say which switch was flipped. #}
+<div id="account-tab-notifications">
+    <p class="form-intro">Choose the data sources you want to hear about. On a morning when one of
+        them has new data on the site, you get one email saying which, sent around 7 a.m.
+        Mountain time. No email is sent on a day with nothing new.</p>
+
+    {% if not notification_sources %}
+    <p class="text-body-secondary mb-0">No data sources are shared with your account yet, so there
+        is nothing to follow. Sources appear here once you can see their charts.</p>
+    {% else %}
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+        <span class="small text-body-secondary" id="notify-count">
+            Following {{ following_count }} of {{ notification_sources|length }}
+            source{{ "" if notification_sources|length == 1 else "s" }}
+        </span>
+        {% if notification_sources|length > 1 %}
+        <form class="d-flex gap-2" hx-post="/v1/account/notifications" hx-target="#account-div" hx-swap="outerHTML">
+            <button type="submit" name="all" value="1" class="btn btn-sm btn-outline-secondary"
+                    {% if following_count == notification_sources|length %}disabled{% endif %}>Follow all</button>
+            <button type="submit" name="all" value="0" class="btn btn-sm btn-outline-secondary"
+                    {% if following_count == 0 %}disabled{% endif %}>Follow none</button>
+        </form>
+        {% endif %}
+    </div>
+    <table class="table table-sm align-middle mb-0 notify-table">
+        <thead>
+            <tr>
+                <th scope="col">Email me</th>
+                <th scope="col">Data source</th>
+                <th scope="col">Shown on</th>
+                <th scope="col" class="text-nowrap">Data until</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for source in notification_sources %}
+            <tr>
+                <td>
+                    <form class="form-check form-switch mb-0" hx-post="/v1/account/notifications" hx-trigger="change"
+                          hx-target="#account-div" hx-swap="outerHTML">
+                        <input type="hidden" name="source" value="{{ source.key }}">
+                        <input class="form-check-input" type="checkbox" role="switch" name="on" value="1"
+                               id="notify-{{ source.key }}" {% if source.following %}checked{% endif %}
+                               aria-label="Email me when {{ source.label }} has new data">
+                    </form>
+                </td>
+                <td>
+                    <label class="fw-semibold mb-0" for="notify-{{ source.key }}">{{ source.label }}</label>
+                    <div class="small text-body-secondary">{{ source.provider }}</div>
+                </td>
+                <td class="small">
+                    {% if source.pages %}
+                        {% for label, url in source.pages[:4] %}{{ label }}{% if not loop.last %}, {% endif %}{% endfor %}{% if source.pages|length > 4 %}
+                        <span class="text-body-secondary">and {{ source.pages|length - 4 }} more</span>{% endif %}
+                    {% else %}<span class="text-body-secondary">No page yet</span>{% endif %}
+                </td>
+                <td class="small text-nowrap">{{ source.data_until.strftime("%b %-d, %Y") if source.data_until else "—" }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
+    {% if current_user.site_admin %}
+    <hr class="my-4">
+    <h6 class="mb-1">Pipeline report <span class="badge bg-primary align-middle ms-1">Site Admin</span></h6>
+    <p class="form-intro mb-3">For the people who run the data pipeline: every morning at 6 a.m.
+        Mountain time, which sources ran overnight, what was published, and anything held,
+        rejected or failed. It is sent even when nothing ran, so a morning without it means the
+        pipeline itself is down.</p>
+    <form class="form-check form-switch" hx-post="/v1/account/notifications" hx-trigger="change"
+          hx-target="#account-div" hx-swap="outerHTML">
+        <input type="hidden" name="report_form" value="1">
+        <input class="form-check-input" type="checkbox" role="switch" name="report" value="1" id="notify-pipeline-report"
+               {% if current_user.data_report_subscribed %}checked{% endif %}>
+        <label class="form-check-label" for="notify-pipeline-report">Email me the nightly pipeline report</label>
+    </form>
+    {% endif %}
+</div>

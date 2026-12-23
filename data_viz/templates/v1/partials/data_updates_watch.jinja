@@ -1,0 +1,13 @@
+{# The page's watcher (data_updates.watch). When asked ("du-check") it sends back what it last saw
+   of every source (`watch_state`); while nothing has changed the answer is an empty 204 and nothing
+   is swapped. When a run starts, moves on or finishes, the answer is this element again with the
+   new state, plus an HX-Trigger header: "du-source-<key>" for each source row to re-fetch and
+   "du-runs" for the run log.
+
+   WHEN it asks is main.js's job (the "watcher" block): every data-fast seconds while a run is in
+   flight (data-busy) or this reader has just started something, every data-idle seconds otherwise,
+   once on coming back to the tab, and never while the tab is hidden. hx-disinherit: nothing inside
+   the page may pick up this element's swap. #}
+<div id="du-watch" hidden hx-get="/v1/admin/data-updates/watch" hx-vals='{{ {"state": watch_state}|tojson }}'
+     hx-trigger="du-check" hx-swap="outerHTML" hx-disinherit="*"
+     data-busy="{{ 1 if watch_busy else 0 }}" data-fast="{{ watch_seconds }}" data-idle="{{ watch_idle_seconds }}"></div>

@@ -41,6 +41,36 @@ class TestProvinceDataApi:
         assert block["facts"] == [
             {"dt": "counts", "geo": "ontario", "t": "2024", "g": "year", "d": None, "d2": None, "v": 5}]
 
+    def test_a_complete_chart_names_no_incomplete_period(self, client, db_session):
+        seed_ontario_visual("api_whole")
+        assert "partial" not in client.get("/api/v1/province/ontario/data").get_json()["data"]["api_whole"]
+
+    def test_a_yearly_source_dated_part_way_through_the_year(self, client, db_session):
+        """The block names the periods that are not complete yet, from the source's own date."""
+        visual = seed_ontario_visual("api_part")
+        from data_viz.database.models import DataSources
+        source = DataSources.query.get(visual.data_source_id)
+        source.data_until_str = "April 01, 2026"
+        make_datapoint(source, geo="ontario", data_metric="deaths", time_frame="2026", data_value=2.0)
+        db.session.flush()
+        block = client.get("/api/v1/province/ontario/data").get_json()["data"]["api_part"]
+        assert sorted(f["t"] for f in block["facts"]) == ["2024", "2026"]
+        assert block["partial"] == ["2026"]
+
+    def test_a_yearly_chart_reads_how_far_its_source_runs_from_the_sources_months(self, client, db_session):
+        """No date on the source, but it has monthly facts (another chart's): August is its newest
+        month, so this chart's 2026 is incomplete and 2025 is not."""
+        visual = seed_ontario_visual("api_months")
+        from data_viz.database.models import DataSources
+        source = DataSources.query.get(visual.data_source_id)
+        for year in ("2025", "2026"):
+            make_datapoint(source, geo="ontario", data_metric="deaths", time_frame=year, data_value=2.0)
+        make_datapoint(source, geo="elsewhere", data_metric="something_else", time_frame="2026-08",
+                       time_frame_type="month", data_value=1.0)
+        db.session.flush()
+        block = client.get("/api/v1/province/ontario/data").get_json()["data"]["api_months"]
+        assert block["partial"] == ["2026"]
+
     def test_private_visual_hidden_from_anonymous(self, client, db_session):
         seed_ontario_visual("api_priv", visibility="private")
         payload = client.get("/api/v1/province/ontario/data").get_json()
@@ -66,17 +96,17 @@ class TestProvinceDataApi:
         assert payload["default"] is None
 
     def test_canada_expected_actual_visual_served(self, client, db_session):
-        # The drug-checking expected-vs-actual visual: site-composite geo, month grain, outcome
+        # The drug-checking expected-vs-actual visual: province geo, month grain, outcome
         # dimension2 -- the full fact tuple must round-trip through the generic serve path.
         source = make_data_source()
         make_visual(province="canada", name="expected_vs_actual_samples",
-                    metric="expected_vs_actual_samples", geo_type="site",
+                    metric="expected_vs_actual_samples", geo_type="sample_province",
                     data_source=source, chart_type="stacked_hbar",
                     vis_type="expected_actual_bar", data_shape="expected_actual_bar",
                     dimension_type="expected_drug",
                     dimension2_type="sample_outcome", menu_parent="Drug Supply",
                     menu_name="Samples vs. Expectations", level="1")
-        make_datapoint(source, geo="Alberta||QTHC", geo_type="site",
+        make_datapoint(source, geo="Alberta", geo_type="sample_province",
                        time_frame="2026-02", time_frame_type="month",
                        data_metric="expected_vs_actual_samples", data_value=7.0,
                        dimension_type="expected_drug", dimension_value="Fentanyl",
@@ -86,7 +116,7 @@ class TestProvinceDataApi:
         block = payload["data"]["expected_vs_actual_samples"]
         assert block["chart_type"] == "stacked_hbar"
         assert block["shape"] == "expected_actual_bar"
-        assert {"dt": "counts", "geo": "Alberta||QTHC", "t": "2026-02", "g": "month", "d": "Fentanyl",
+        assert {"dt": "counts", "geo": "Alberta", "t": "2026-02", "g": "month", "d": "Fentanyl",
                 "d2": "expected_plus", "v": 7} in block["facts"]
 
     def test_canada_found_substances_visual_served(self, client, db_session):
@@ -95,7 +125,7 @@ class TestProvinceDataApi:
         # reach the client untouched through the generic serve path.
         source = make_data_source()
         make_visual(province="canada", name="substances_found_by_expected_drug",
-                    metric="substances_found", geo_type="site", data_source=source,
+                    metric="substances_found", geo_type="sample_province", data_source=source,
                     chart_type="found_substance_lines", vis_type="found_substance_series",
                     data_shape="found_substance_series", dimension_type="expected_drug",
                     dimension2_type="found_substance", menu_parent="Drug Supply",
@@ -105,7 +135,7 @@ class TestProvinceDataApi:
         for time_frame, grain, key, value in [("2026-02", "month", "__total__", 39.0),
                                               ("2026-02", "month", "fentanyl_analogues|Fentanyl", 34.0),
                                               ("2026-Q1", "quarter", "fentanyl_analogues|__any__", 85.0)]:
-            make_datapoint(source, geo="Alberta||QTHC", geo_type="site", time_frame=time_frame,
+            make_datapoint(source, geo="Alberta", geo_type="sample_province", time_frame=time_frame,
                            time_frame_type=grain, data_metric="substances_found", data_value=value,
                            dimension_type="expected_drug", dimension_value="Fentanyl",
                            dimension2_type="found_substance", dimension2_value=key)
@@ -116,9 +146,9 @@ class TestProvinceDataApi:
         assert block["visual_options"]["default_grain"] == "month"
         assert block["visual_options"]["found_groups"][0]["key"] == "fentanyl_analogues"
         facts = block["facts"]
-        assert {"dt": "counts", "geo": "Alberta||QTHC", "t": "2026-02", "g": "month", "d": "Fentanyl",
+        assert {"dt": "counts", "geo": "Alberta", "t": "2026-02", "g": "month", "d": "Fentanyl",
                 "d2": "__total__", "v": 39} in facts
-        assert {"dt": "counts", "geo": "Alberta||QTHC", "t": "2026-02", "g": "month", "d": "Fentanyl",
+        assert {"dt": "counts", "geo": "Alberta", "t": "2026-02", "g": "month", "d": "Fentanyl",
                 "d2": "fentanyl_analogues|Fentanyl", "v": 34} in facts
-        assert {"dt": "counts", "geo": "Alberta||QTHC", "t": "2026-Q1", "g": "quarter", "d": "Fentanyl",
+        assert {"dt": "counts", "geo": "Alberta", "t": "2026-Q1", "g": "quarter", "d": "Fentanyl",
                 "d2": "fentanyl_analogues|__any__", "v": 85} in facts

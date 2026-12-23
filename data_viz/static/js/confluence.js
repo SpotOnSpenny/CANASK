@@ -391,6 +391,11 @@ async function confluenceApply() {
 
 // ---------------------------------- render -----------------------------------
 
+// A test for the V1 visual's incomplete periods (see partialTest in visualGeneration.js).
+function confluenceVisualPartial(d) {
+    return partialTest(d && d.visual && d.visual.partial);
+}
+
 function confluenceSetNote(id, text) {
     const note = document.getElementById(id);
     if (!note) return;
@@ -473,9 +478,14 @@ function confluenceRender() {
     document.getElementById("confluence-chart-title").textContent = title;
 
     const incomplete = d.periods.filter(p => !p.das_complete).map(p => p.key);
-    confluenceSetNote("confluence-incomplete", incomplete.length
-        ? `DAS counts for ${incomplete.join(", ")} are incomplete (DAS doesn't fully cover those periods).`
-        : "");
+    // The visual's own incomplete periods (its block's `partial`, as on its province page) among
+    // the ones drawn here: a second sentence beside the DAS one.
+    const visualPartial = confluenceVisualPartial(d);
+    const ownPartial = d.periods.map(p => p.key).filter(visualPartial);
+    confluenceSetNote("confluence-incomplete", [
+        incomplete.length ? `DAS counts for ${incomplete.join(", ")} are incomplete (DAS doesn't fully cover those periods).` : "",
+        partialNoteText(ownPartial, d.visual.data_source).replace(/^/, ownPartial.length ? `${d.visual_label}: ` : ""),
+    ].filter(Boolean).join(" "));
     // Date-kind pivots keep the newest periods, so a clip drops the oldest ones; a city pivot can
     // also drop its smallest cities.
     confluenceSetNote("confluence-truncated", !d.das.truncated ? ""
@@ -511,6 +521,7 @@ function confluenceRenderSeries(d, chart) {
     const t = canaskChartTheme();
     const colors = canaskColorway();
     const periods = d.periods.map(p => p.key);
+    const visualPartial = confluenceVisualPartial(d);
     const aligned = confluenceAlignedSeries(d);
     const dataType = aligned.dataType;
     const options = d.visual.visual_options || {};
@@ -521,7 +532,7 @@ function confluenceRenderSeries(d, chart) {
         // still shows the sentinel verbatim).
         const y = periods.map(p => (typeof s.values[p] === "number" ? s.values[p] : null));
         if (!y.some(v => v != null && v !== 0)) return;   // like the province page: hide empty series
-        traces.push({
+        const trace = {
             type: isBar ? "bar" : "scatter",
             mode: isBar ? undefined : "lines+markers",
             name: s.key,
@@ -531,7 +542,15 @@ function confluenceRenderSeries(d, chart) {
             connectgaps: false,
             legendgroup: "visual",
             legendgrouptitle: { text: dataType.charAt(0).toUpperCase() + dataType.slice(1) },
-        });
+        };
+        // The visual's incomplete periods, drawn as on its province page: hatched bar, or a dotted
+        // line to a hollow point.
+        if (isBar) trace.marker = partialBarMarker(trace.marker, periods.map(p => visualPartial(p)));
+        else trace.line = { color: colors[i % colors.length] };
+        const split = isBar ? null : partialLineSplit(periods, y, trace, visualPartial);
+        if (split) trace.y = split.solid;
+        traces.push(trace);
+        if (split) traces.push(split.dotted);
     });
     d.das.keys.forEach((k, i) => {
         const values = d.das.series[k.key] || {};
@@ -569,7 +588,7 @@ function confluenceRenderSeries(d, chart) {
         height: 460,
         margin: { t: 30, r: 70, b: 80, l: 60 },
         barmode: "group",
-        xaxis: { type: "category", automargin: true },
+        xaxis: Object.assign({ type: "category", automargin: true }, partialXAxis(d.grain, periods, visualPartial)),
         yaxis: { title: { text: options[`${dataType}-y-axis-title`] || dataType }, rangemode: "tozero" },
         // themeChartLayout only themes xaxis/yaxis, so the second axis is dressed here.
         yaxis2: {
@@ -605,7 +624,8 @@ function confluenceRenderCities(d, chart) {
             const value = confluenceHeatValue(heat, geo, p);
             if (typeof value === "number") { locations.push(geo); z.push(value); }
         });
-        return { label: p, locations: locations, z: z };
+        // `shown` is the slider's wording: it says when the visual's period is not complete yet.
+        return { label: p, shown: partialLabel(p, confluenceVisualPartial(d)), locations: locations, z: z };
     });
     const allZ = frames.flatMap(f => f.z);
     const zmin = Math.min(0, ...allZ), zmax = Math.max(0, ...allZ);
@@ -706,6 +726,7 @@ function confluenceRenderCities(d, chart) {
 // keys (or the DAS city total for a map pairing).
 function confluenceRenderTable(d) {
     const host = document.getElementById("confluence-table");
+    const visualPartial = confluenceVisualPartial(d);
     const periods = d.periods.map(p => p.key);
     const columns = [], rows = periods.map(p => [p]);
     if (d.das.mode === "cities") {
@@ -747,6 +768,14 @@ function confluenceRenderTable(d) {
         tr.className = "align-middle";
         cells.forEach(value => { tr.insertCell(-1).innerText = value == null ? "" : value; });
         if (!d.periods[i].das_complete) tr.title = "DAS doesn't fully cover this period, so its counts are incomplete";
+        if (visualPartial(d.periods[i].key)) {
+            Array.from(tr.cells).forEach(cell => cell.classList.add("partial-col"));
+            const tag = document.createElement("span");
+            tag.className = "partial-tag";
+            tag.textContent = PARTIAL_WORD;
+            tr.cells[0].appendChild(document.createTextNode(" "));
+            tr.cells[0].appendChild(tag);
+        }
     });
     host.innerHTML = "";
     host.appendChild(table);

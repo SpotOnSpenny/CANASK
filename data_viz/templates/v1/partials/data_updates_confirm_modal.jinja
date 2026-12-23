@@ -1,0 +1,37 @@
+{# Publish / discard / roll back confirmation, loaded into the shared modal. From the Compare page
+   (`from_compare`) the answer is an HX-Redirect back to the run log, so nothing is swapped here. #}
+{% from "v1/partials/data_updates_macros.jinja" import day %}
+{% set titles = {"publish": "Publish", "discard": "Discard", "rollback": "Roll back"} %}
+<div class="modal-header">
+  <h5 class="modal-title" id="dataUpdatesModalTitle">{{ titles[action] }}: {{ spec.label }}</h5>
+  <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+</div>
+<form hx-post="/v1/admin/data-updates/runs/{{ run.id }}/{{ action }}"
+      {% if action == "discard" and not from_compare %}hx-target="#run-{{ run.id }}" hx-swap="outerHTML"{% else %}hx-swap="none"{% endif %}
+      hx-disabled-elt="find button[type='submit']"
+      hx-on::after-request="bootstrap.Modal.getInstance(document.getElementById('dataUpdatesModal')).hide()">
+  {% if from_compare %}<input type="hidden" name="from" value="compare">{% endif %}
+  <div class="modal-body">
+    {% if problem %}
+    <div class="alert alert-warning mb-3" role="alert">This version cannot be published. {{ problem }}</div>
+    {% else %}
+    <p>{{ copy }}</p>
+    {% endif %}
+    <p class="mb-2">Run #{{ run.id }}, data until <strong>{{ day(run.data_until) }}</strong>.</p>
+    {% if action != "discard" and not problem %}
+      {% if targets %}
+      <p class="mb-1">Rebuilds the charts on:</p>
+      <p class="small text-body-secondary mb-0">{{ targets|join(", ") }}</p>
+      {% else %}
+      <p class="small text-body-secondary mb-0">Nothing is rebuilt: no chart reads this source yet. This only sets
+        which file is the current version.</p>
+      {% endif %}
+    {% endif %}
+  </div>
+  <div class="modal-footer">
+    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+    {% if not problem %}
+    <button type="submit" class="btn {{ 'btn-danger' if action != 'publish' else 'btn-primary' }}">{{ titles[action] }}</button>
+    {% endif %}
+  </div>
+</form>

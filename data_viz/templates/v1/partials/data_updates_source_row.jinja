@@ -1,0 +1,75 @@
+{% from "v1/partials/data_updates_macros.jinja" import status_pill, day %}
+{% set s = row.settings %}
+{% set key = row.spec.key %}
+{# The row re-fetches itself when the page's watcher says this source changed (du-source-<key>).
+   hx-disinherit: the buttons and switches inside set their own target and swap, and must never
+   inherit this row's outerHTML (the Upload button would replace the modal's content element).
+   A source with a version waiting for a decision is tinted, like that run in the log. #}
+<tr id="source-row-{{ key }}"{% if row.held %} class="du-attention"{% endif %} hx-get="/v1/admin/data-updates/sources/{{ key }}/row" hx-trigger="du-source-{{ key }} from:body"
+    hx-swap="outerHTML" hx-disinherit="*">
+  <td>
+    <div class="fw-semibold">{{ row.spec.label }}</div>
+    <div class="small text-body-secondary">{{ row.spec.data_source_name }}</div>
+    {# The Last run column already says "Held for review" when the newest run is the held one. #}
+    {% set held_elsewhere = row.held and (row.held > 1 or not row.last or row.last.status != "held") %}
+    {% if s.paused_reason or held_elsewhere or row.new_data %}
+    <div class="du-flags">
+      {% if s.paused_reason %}<span class="badge bg-danger" title="{{ s.paused_reason }}">Schedule paused</span>{% endif %}
+      {% if held_elsewhere %}<span class="badge bg-warning text-dark">{{ row.held }} held for review</span>{% endif %}
+      {% if row.new_data %}<span class="badge bg-secondary"
+            title="The newest file has columns or values the charts do not use yet. The run's details list them.">New fields in the source</span>{% endif %}
+    </div>
+    {% endif %}
+  </td>
+  <td class="text-nowrap">{{ day(row.active.data_until if row.active else none) }}</td>
+  <td data-last-run>
+    {% if row.last %}
+    {{ status_pill(row.last.status) }}
+    <div class="small text-body-secondary text-nowrap">{{ row.last.started_at|mt }}</div>
+    {% else %}<span class="text-body-secondary">Never run</span>{% endif %}
+  </td>
+  {% if is_admin %}
+  {% if not row.onboarded %}
+  <td colspan="2" class="small text-body-secondary"
+      title="The pipeline has no file contract for this source yet, so it cannot run, check or accept an upload for it.">Not onboarded yet</td>
+  {% else %}
+  {% for field, value, what in (("schedule_enabled", s.schedule_enabled, "Check " ~ row.spec.label ~ " every night"),
+                                ("auto_publish", s.auto_publish, "Publish " ~ row.spec.label ~ " without review")) %}
+  <td>
+    {% if field == "schedule_enabled" and not row.spec.scrape %}
+    <span class="small text-body-secondary">Upload only</span>
+    {% else %}
+    {# A checkbox that is off posts nothing, so `field` says which switch this is. The answer is
+       this row again; htmx puts the focus back on the switch because its id is stable. #}
+    <form class="form-check form-switch mb-0" hx-post="/v1/admin/data-updates/sources/{{ key }}/settings"
+          hx-trigger="change" hx-target="#source-row-{{ key }}" hx-swap="outerHTML">
+      <input type="hidden" name="field" value="{{ field }}">
+      <input class="form-check-input" type="checkbox" role="switch" name="value" value="1"
+             id="du-{{ field }}-{{ key }}" aria-label="{{ what }}" {% if value %}checked{% endif %}>
+    </form>
+    {% endif %}
+  </td>
+  {% endfor %}
+  {% endif %}
+  {% endif %}
+  <td class="text-end text-nowrap">
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-run-history="{{ key }}"
+            aria-controls="run-log">History</button>
+    {% if is_admin and row.onboarded %}
+    <div class="dropdown d-inline-block ms-1">
+      <button class="btn btn-sm invite-action-btn dropdown-toggle" type="button" data-bs-toggle="dropdown"
+              data-bs-boundary="viewport" data-bs-popper-config='{"strategy":"fixed"}'
+              aria-label="Actions for {{ row.spec.label }}"></button>
+      <ul class="dropdown-menu dropdown-menu-end">
+        {% if row.spec.scrape %}
+        <li><button class="dropdown-item" type="button" hx-post="/v1/admin/data-updates/sources/{{ key }}/run"
+                    hx-swap="none" data-run-queued>Run now</button></li>
+        {% endif %}
+        <li><button class="dropdown-item" type="button" hx-get="/v1/admin/data-updates/sources/{{ key }}/upload"
+                    hx-target="#data-updates-modal-content" data-bs-toggle="modal"
+                    data-bs-target="#dataUpdatesModal">Upload a file…</button></li>
+      </ul>
+    </div>
+    {% endif %}
+  </td>
+</tr>

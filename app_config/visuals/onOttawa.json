@@ -1,0 +1,28 @@
+{
+  "_comment": "The Ottawa municipal report is ONE entry: this row carries who may open the report (visibility + group grants), like the DAS Explorer's. It has no metric because the page draws many measures, which data_viz/municipal.py selects by name. Facts from the Ottawa Paramedic Service sit under their own data source row but are shown through this entry.",
+  "data_source": {
+    "name": "Ottawa Public Health",
+    "link": "https://open.ottawa.ca/"
+  },
+  "visuals": [
+    {
+      "province": "ottawa",
+      "visual_id": "municipal_report",
+      "shape": "municipal_report",
+      "metric": null,
+      "geo_type": null,
+      "dimension_type": null,
+      "dimension2_type": null,
+      "key_kind": null,
+      "chart_type": "municipal_report",
+      "data_types": null,
+      "menu_parent": "Municipal Reports",
+      "menu_name": "Ottawa",
+      "level": 1,
+      "vis_parent": null,
+      "next_vis": null,
+      "is_default": true,
+      "visual_options": null
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "_comment": "The Winnipeg municipal report is ONE entry, like Ottawa's (onOttawa.json): this row carries who may open the report (visibility + group grants). It has no metric because the page draws many measures, which data_viz/municipal.py selects by name. Facts from Manitoba Health's quarterly report sit under their own data source row but are shown through this entry.",
+  "data_source": {
+    "name": "Winnipeg Fire Paramedic Service",
+    "link": "https://data.winnipeg.ca/browse?category=Fire+and+Paramedic+Service"
+  },
+  "visuals": [
+    {
+      "province": "winnipeg",
+      "visual_id": "municipal_report",
+      "shape": "municipal_report",
+      "metric": null,
+      "geo_type": null,
+      "dimension_type": null,
+      "dimension2_type": null,
+      "key_kind": null,
+      "chart_type": "municipal_report",
+      "data_types": null,
+      "menu_parent": "Municipal Reports",
+      "menu_name": "Winnipeg",
+      "level": 1,
+      "vis_parent": null,
+      "next_vis": null,
+      "is_default": true,
+      "visual_options": null
+    }
+  ]
+}

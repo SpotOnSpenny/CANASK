@@ -23,7 +23,7 @@ async function loadPage(body, scripts, { url = "http://localhost/" } = {}) {
     if (window.document.readyState !== "complete") {
         await new Promise((resolve) => window.addEventListener("load", resolve, { once: true }));
     }
-    const recorded = { fetches: [], scrolledIntoView: 0 };
+    const recorded = { fetches: [], scrolledIntoView: 0, scrolledTo: [] };
 
     // What the bundle expects from the libraries loaded before it, and what jsdom lacks.
     window.htmx = { config: {} };
@@ -31,6 +31,8 @@ async function loadPage(body, scripts, { url = "http://localhost/" } = {}) {
     window.CSS = window.CSS || {};
     window.CSS.escape = window.CSS.escape || ((value) => String(value).replace(/["\\]/g, "\\$&"));
     window.Element.prototype.scrollIntoView = function () { recorded.scrolledIntoView += 1; };
+    window.Element.prototype.scrollTo = function (options) { recorded.scrolledTo.push({ id: this.id, ...options }); };
+    window.matchMedia = window.matchMedia || ((query) => ({ matches: false, media: query }));
     window.AbortSignal.timeout = window.AbortSignal.timeout || (() => new window.AbortController().signal);
     window.fetch = async (...args) => {
         recorded.fetches.push(args);

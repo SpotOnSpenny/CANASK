@@ -6,7 +6,8 @@ from datetime import date
 import pandas
 import pytest
 
-from data_viz.das_ingest import DAS_SOURCE_NAME, ingest_das
+from data_viz import das_ingest
+from data_viz.das_ingest import DAS_SOURCE_NAME, ingest_das, ingest_das_file
 from data_viz.database.models import (
     DasDrugCodes,
     DasNps,
@@ -51,14 +52,27 @@ def drug_row(code, english="Cocaine"):
             f"{english} (fr)", "Stimulant", "Sub", "50-36-2", "CDSA", "I", "1"]
 
 
-def build_workbook(path, id_all, quant, nps, drugs):
-    """Each sheet: one bilingual banner row, the real header, then data rows."""
+# The Drug Id sheet as it was written through November 2024: legal names and scheduling only.
+LEGACY_DRUG_ID_HEADER = ["DRUG CODE / CODE DE LA DROGUE", "ENGLISH LEGAL DRUG NAME / NOM LÉGAL ANGLAIS",
+                         "FRENCH LEGAL DRUG NAME / NOM LÉGAL FRANÇAIS", "CAS NUMBER / NUMÉRO DE CAS",
+                         "ACT/LOI", "SCHEDULE / ANNEXE", "Item"]
+
+
+def legacy_drug_row(code, legal="Cocaine (benzoylmethylecgonine)"):
+    return [code, legal, f"{legal} (fr)", "50-36-2", "CDSA", "I", "1"]
+
+
+def build_workbook(path, id_all, quant, nps, drugs, legacy=False):
+    """Each sheet: one bilingual banner row, the real header, then data rows. `legacy`: the layout
+    of the months through November 2024 (`nps` = None: from before that sheet existed)."""
     sheets = {
         "DAS ID All": [BANNER + [None] * 9, ID_ALL_HEADER, *id_all],
         "DAS QUANT": [BANNER + [None] * 9, QUANT_HEADER, *quant],
-        "NPS": [BANNER + [None] * 6, NPS_HEADER, *nps],
-        "Drug Id": [BANNER + [None] * 10, DRUG_ID_HEADER, *drugs],
+        "NPS": [BANNER + [None] * 6, NPS_HEADER, *(nps or [])],
+        "Drug Id": [BANNER + [None] * 10, LEGACY_DRUG_ID_HEADER if legacy else DRUG_ID_HEADER, *drugs],
     }
+    if nps is None:
+        del sheets["NPS"]
     with pandas.ExcelWriter(path, engine="openpyxl") as writer:
         for name, rows in sheets.items():
             width = max(len(r) for r in rows)
@@ -150,3 +164,119 @@ class TestIngest:
     def test_bad_filename_rejected(self, db_session, tmp_path):
         with pytest.raises(ValueError, match="nationalDAS"):
             ingest_das(file=str(tmp_path / "wrong-name.xlsx"))
+
+
+@pytest.fixture()
+def january_2023(tmp_path):
+    """A month in the legacy layout, from before the NPS sheet existed. S-1 is also in June 2026's
+    file; S-9 is only here."""
+    return build_workbook(
+        tmp_path / "20261203_20230131_nationalDAS.xlsx", legacy=True, nps=None,
+        id_all=[sample_row("S-1", drugs=("COC",), city="Old Town", returned="2023-01-10"),
+                sample_row("S-9", drugs=("COC", "OLDCODE"), returned="2023-01-12")],
+        quant=[quant_row("S-9")],
+        drugs=[legacy_drug_row("COC"), legacy_drug_row("OLDCODE", "An old substance; its salts")])
+
+
+class TestLegacyLayout:
+    """The workbook as written through November 2024: no everyday name or class in the drug list,
+    and no NPS sheet before September 2023. Read only for a file dated in those months."""
+
+    def test_a_legacy_month_is_read_without_what_it_never_had(self, db_session, january_2023):
+        ingest_das(file=january_2023)
+        assert DasSamples.query.count() == 2 and DasQuant.query.count() == 1 and DasNps.query.count() == 0
+        assert DasSamples.query.get("S-9").source_month == date(2023, 1, 1)
+        code = DasDrugCodes.query.get("OLDCODE")
+        assert code.english_legal_name == "An old substance; its salts" and code.pharm_subclass is None
+        assert code.display_name == "OLDCODE"      # no everyday name to show: the code stands in
+
+    def test_a_current_file_in_that_layout_is_still_refused(self, db_session, tmp_path):
+        """The old layout is not a loosening of the reader: a file dated after it must be whole."""
+        path = build_workbook(tmp_path / "20260715_20260630_nationalDAS.xlsx", legacy=True, nps=None,
+                              id_all=[sample_row("S-1")], quant=[], drugs=[legacy_drug_row("COC")])
+        with pytest.raises(ValueError, match="NPS|English Name"):
+            ingest_das(file=path)
+        assert DasSamples.query.count() == 0
+
+    def test_the_layout_ends_with_november_2024(self):
+        assert das_ingest.legacy_layout(date(2024, 11, 29)) and not das_ingest.legacy_layout(date(2024, 12, 2))
+
+    def test_a_history_upload_is_checked_in_the_layout_of_its_month(self, tmp_path, january_2023):
+        das_ingest.validate_das_history(january_2023, date(2023, 1, 31))          # legacy month: passes
+        with pytest.raises(ValueError):
+            das_ingest.validate_das_history(january_2023, date(2025, 1, 31))      # a later month must be whole
+        with pytest.raises(ValueError):
+            das_ingest.validate_das_workbook(january_2023)                        # and so must a normal upload
+
+
+class TestHistory:
+    """A file added after newer ones are in: it fills in its month and changes nothing newer."""
+
+    def test_history_keeps_what_newer_files_say(self, db_session, june_file, january_2023):
+        ingest_das(file=june_file)
+        ingest_das(file=january_2023)
+        s1 = DasSamples.query.get("S-1")
+        assert (s1.city, s1.source_month) == ("Toronto", date(2026, 6, 1))        # June's record stands
+        assert [d.drug_code for d in DasSampleDrugs.query.filter_by(sample_number="S-1").order_by("position")] == ["COC", "FEN"]
+        assert DasSamples.query.get("S-9").source_month == date(2023, 1, 1)       # only January has it
+        cocaine = DasDrugCodes.query.get("COC")
+        assert (cocaine.display_name, cocaine.pharm_class) == ("Cocaine", "Stimulant")   # the newer list still names it
+        source = DataSources.query.filter_by(name=DAS_SOURCE_NAME).one()
+        assert source.data_until_str == "June 30, 2026"                           # the data still runs to June
+
+    def test_a_substance_is_named_the_way_the_newer_files_name_it(self, db_session, june_file, january_2023):
+        ingest_das(file=june_file)
+        ingest_das(file=january_2023)
+        assert DasSamples.query.get("S-9").drugs_identified == "Cocaine; OLDCODE"
+
+    def test_a_whole_folder_ends_the_same_whatever_the_file_order(self, db_session, june_file, january_2023, monkeypatch):
+        """`flask ingest-das` on a fresh database: the legacy months go in after the current ones, so
+        their substances carry the names the current list gives them."""
+        oldest_first = [(january_2023, date(2026, 12, 3), date(2023, 1, 31)), (june_file, date(2026, 7, 15), date(2026, 6, 30))]
+        monkeypatch.setattr(das_ingest, "find_das_files", lambda explicit=None: oldest_first)
+        ingest_das()
+        assert DasSamples.query.get("S-9").drugs_identified == "Cocaine; OLDCODE"
+        assert DasSamples.query.get("S-1").city == "Toronto"
+        assert DataSources.query.filter_by(name=DAS_SOURCE_NAME).one().data_until_str == "June 30, 2026"
+
+    def test_an_older_current_layout_file_can_be_added_as_history(self, db_session, june_file, tmp_path):
+        ingest_das(file=june_file)
+        december = build_workbook(
+            tmp_path / "20261203_20241230_nationalDAS.xlsx",
+            id_all=[sample_row("S-1", city="Old Town", returned="2024-12-10"), sample_row("S-7", returned="2024-12-11")],
+            quant=[], nps=[nps_row()], drugs=[drug_row("COC", "Coke as it was called")])
+        ingest_das_file(december, date(2026, 12, 3), date(2024, 12, 30), history=True)
+        assert DasSamples.query.get("S-1").city == "Toronto" and DasSamples.query.get("S-7") is not None
+        assert DasDrugCodes.query.get("COC").display_name == "Cocaine"
+        assert DasSamples.query.get("S-7").drugs_identified == "Cocaine"
+        assert DasNps.query.filter_by(source_month=date(2024, 12, 1)).count() == 1
+        assert DataSources.query.filter_by(name=DAS_SOURCE_NAME).one().data_until_str == "June 30, 2026"
+
+    def test_two_older_months_that_share_a_sample_end_the_same_in_either_order(self, db_session, june_file, january_2023, tmp_path):
+        """S-9 is in January 2023 and in December 2024. Whichever goes in first, the later month's
+        record is the one that stands."""
+        december = build_workbook(
+            tmp_path / "20261203_20241230_nationalDAS.xlsx",
+            id_all=[sample_row("S-9", drugs=("COC",), city="Later Town", returned="2024-12-10")],
+            quant=[], nps=[], drugs=[drug_row("COC")])
+        ends = []
+        for order in ([january_2023, december], [december, january_2023]):
+            das_ingest.clear_das_tables()
+            ingest_das(file=june_file)
+            for path in order:
+                ingest_das_file(path, *das_ingest.parse_das_filename(path.rsplit("/", 1)[-1]), history=True)
+            s9 = DasSamples.query.get("S-9")
+            ends.append((s9.city, s9.source_month,
+                         [d.drug_code for d in DasSampleDrugs.query.filter_by(sample_number="S-9").order_by("position")]))
+        assert ends[0] == ends[1] == ("Later Town", date(2024, 12, 1), ["COC"])
+
+    def test_adding_the_same_history_twice_changes_nothing(self, db_session, june_file, january_2023):
+        ingest_das(file=june_file)
+        ingest_das(file=january_2023)
+        ingest_das(file=january_2023)
+        assert DasSamples.query.count() == 3 and DasQuant.query.count() == 2
+        assert DasSampleDrugs.query.filter_by(sample_number="S-9").count() == 2
+
+    def test_history_alone_still_gives_the_source_its_dates(self, db_session, january_2023):
+        ingest_das(file=january_2023)
+        assert DataSources.query.filter_by(name=DAS_SOURCE_NAME).one().data_until_str == "January 31, 2023"

@@ -95,6 +95,7 @@
             </div>
         </div>
     </div>
+    {% include "v1/partials/data_updates_modal_shell.jinja" %}
     {# Static confirm dialog backing the hx-confirm interceptor in main.js. JS fills the title,
        message, and confirm-button text/class from the trigger's hx-confirm / data-confirm-*
        attributes; kept separate from #modal-container so it never fights an HTMX swap. #}
